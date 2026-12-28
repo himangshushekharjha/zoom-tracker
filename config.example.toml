@@ -1,0 +1,52 @@
+# Copy to config.toml (gitignored) and edit. Schedule times are IST, 24-hour HH:MM.
+data_dir = "data"            # raw observer data + reports; relative to this file
+observer = "laptop-1"        # unique per laptop running the sampler
+room = "session"             # room this laptop observes; team members in discussion rooms use "room-<n>"
+session_room = "session"     # label of the session room
+sample_interval_s = 5        # target seconds between reads; set from the probe's list-read time
+max_cycle_gap_s = 60         # a hole longer than this between reads is an observer gap (unknown), not absence
+turn_merge_cycles = 1        # speaking runs separated by this many non-speaking reads count as one turn
+room_move_merge_s = 120      # presence ranges closer than this merge (room moves)
+silent_min = 10              # in a room at least this many minutes with zero turns -> silent flag
+roster_csv = "roster.csv"    # optional; columns: id,name ; a missing file just skips roster checks
+
+[schedule]
+session_start = "19:00"
+breakout_start = "21:15"
+breakout_end = "22:00"
+breakout_tolerance_s = 600   # leaving the session room within this of breakout_start = left for breakout
+stop_sampling = "22:00"
+report_at = "22:10"          # waits for scribe submissions and Google's published-CSV refresh (~5 min)
+
+[scribe]
+csv_url = ""                 # Google Sheet "Publish to web" CSV link of the form responses; empty = no scribe data
+
+[email]
+to = ["seminar-team@example.com"]
+subject_prefix = "[Seminar tracker]"
+auto = true   # email the report automatically when a session stops
+
+[reader]
+backend = "uia"
+window_title_contains = ""   # "" = any Zoom window holding the participant list (docked in "Zoom Meeting" or popped out)
+max_pages = 40               # scroll pages per read (virtualized list)
+scroll_pause_s = 0.15
+
+[reader.patterns]
+# Defaults in zt/row_parser.py match the real format seen 2026-11-04. No speaking phrase seen yet.
+speaking_supported = false
+
+[rooms]
+# Breakout Rooms list stream: who is in which room, for everyone. Set enabled = true after Task 13's live check.
+enabled = false
+observer_suffix = "-rooms"         # data folder: <observer><suffix>
+sample_interval_s = 15
+window_title_contains = "Breakout Rooms"
+session_room_name = "Session Room" # the Zoom breakout room where the session runs, exactly as Zoom names it
+max_pages = 20
+scroll_pause_s = 0.15
+
+[rooms.patterns]
+# PLACEHOLDERS until the probe has run with the Breakout Rooms window open; Task 13 sets these.
+room_header = '^(?P<room>.+?)\s*\(\d+\)\s*$'
+strip = '\s*\((?:host|co-host|me|guest)\)'

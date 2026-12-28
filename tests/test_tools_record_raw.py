@@ -1,0 +1,74 @@
+import importlib.util
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent.parent / "tools"
+spec = importlib.util.spec_from_file_location("tools_record_raw", TOOLS / "record_raw.py")
+rr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rr)
+
+
+def test_person_strips_after_first_comma():
+    assert rr._person("# Meera Pillai,(Host), Computer audio muted") == "# Meera Pillai"
+    assert rr._person("Solo") == "Solo"
+
+
+def test_parse_rooms_members_and_flags():
+    nodes = [
+        [3, "TreeItemControl", "Level 0, Room 1, 6 participants"],
+        [4, "TreeItemControl", "Level 1, # Chitralekha, (not joined)"],
+        [4, "TreeItemControl", "Level 1, Meera Pillai, "],
+        [3, "TreeItemControl", "Level 0, Room 2, 0 participants"],
+        [3, "ButtonControl", "Close"],
+    ]
+    assert rr.parse_rooms(nodes) == [
+        {"room": "Room 1", "count": 6, "members": [
+            {"name": "# Chitralekha", "joined": False},
+            {"name": "Meera Pillai", "joined": True}]},
+        {"room": "Room 2", "count": 0, "members": []},
+    ]
+
+
+def test_parse_rooms_singular_and_empty():
+    assert rr.parse_rooms([[1, "TreeItemControl", "Level 0, Room 9, 1 participant"]]) == [
+        {"room": "Room 9", "count": 1, "members": []}]
+    assert rr.parse_rooms([]) == []
+
+
+def test_parse_rooms_orphan_member_ignored():
+    assert rr.parse_rooms([[1, "TreeItemControl", "Level 1, X, "]]) == []
+
+
+def test_classify_panel():
+    c = rr.classify_panel
+    assert c(None, 5, 5) == "ok"
+    assert c(100, 98, 20) == "ok"            # within tolerance of 3
+    assert c(100, 97, 20) == "ok"
+    assert c(100, 96, 20) == "partial"
+    assert c(110, 2, 2) == "panel_collapsed"
+    assert c(10, 3, 3) == "panel_collapsed"
+    assert c(9, 3, 3) == "partial"           # below the collapsed threshold of 10
+    assert c(10, 4, 4) == "partial"
+
+
+def test_person_keeps_comma_names_apart():
+    a = rr._person("Raghavan, Sarala, Computer audio muted,Video off, Press tab for more options")
+    b = rr._person("Raghavan, Ravi,(Host), Computer audio unmuted,Video on")
+    assert (a, b) == ("Raghavan, Sarala", "Raghavan, Ravi")
+    assert len(rr._unique(["Raghavan, Sarala, Computer audio muted", "Raghavan, Ravi, Computer audio muted"])) == 2
+
+
+def test_parse_rooms_comma_names():
+    nodes = [[3, "TreeItemControl", "Level 0, Room 1, 3 participants"],
+             [4, "TreeItemControl", "Level 1, Raghavan, Sarala, "],
+             [4, "TreeItemControl", "Level 1, Raghavan, Ravi, (not joined)"],
+             [4, "TreeItemControl", "Level 1, Solo"]]
+    assert rr.parse_rooms(nodes)[0]["members"] == [
+        {"name": "Raghavan, Sarala", "joined": True},
+        {"name": "Raghavan, Ravi", "joined": False},
+        {"name": "Solo", "joined": True}]
+
+
+def test_append_survives_oserror(tmp_path, capsys):
+    assert rr.append(tmp_path / "ok.jsonl", {"a": 1}) is True
+    assert rr.append(tmp_path / "missing" / "x.jsonl", {"a": 1}) is False
+    assert "append to x.jsonl failed" in capsys.readouterr().out

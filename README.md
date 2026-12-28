@@ -1,0 +1,199 @@
+# Zoom Seminar Tracker
+
+Tracks who attended a Zoom seminar, for how long, and who had their camera on, spoke, raised a hand or
+chatted. It gives you a live dashboard during the session and an HTML + Excel report at the end.
+
+It runs on one Windows PC that has joined the meeting as a normal participant, and **only reads the text
+Zoom shows on screen** (through Windows UI Automation). No audio or video is recorded, and no Zoom
+admin access, API key or bot is needed.
+
+> **Privacy:** the data contains real people's names and chat messages. Tell participants what is measured.
+> Never commit anything from `data/`, `config.toml` or a class list. They are gitignored.
+
+## Quick start
+
+You need Windows, Python 3.11+ and the Zoom desktop app.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -e ".[windows,dev]"
+```
+
+Join the meeting in Zoom, open the **Participants** panel, then:
+
+```powershell
+.venv\Scripts\python tools\session.py --seminar "My Seminar" --until 22:00 --no-share
+```
+
+`--seminar` is required: it names the report and picks the class list. This starts the recorders and the live dashboard, stops at 22:00 and writes the final report.
+**All times are IST** (India Standard Time).
+
+To stop early, press Ctrl+C in that window or run `powershell -File tools\stop_session.ps1`.
+
+## Before you start: Zoom checklist
+
+- **Participants** panel open and tall.
+- Zoom **not minimised**. It can sit behind other windows.
+- PC plugged in, unlocked and not going to sleep.
+- **Chat** panel open, if you want chat in the report.
+- Speaker view un-pinned, so Zoom shows who is speaking.
+- During breakouts: **Breakout Rooms** window open, with **every room expanded by hand**.
+
+Only programs named `Zoom` are read. A second meeting inside Citrix or another remote desktop is ignored.
+
+## Class list (roster)
+
+Optional. Without it you still get everyone's stats, but no "Not joined" list or groups.
+
+Save it as `data/rosters/<seminar>.csv`, where `<seminar>` is the name in lower case with `-` for anything
+that isn't a letter or digit. `"My Seminar"` becomes `data/rosters/my-seminar.csv`.
+
+```csv
+group,communicator,name,role,aliases,listed
+1,Asha Rao,Asha Rao,communicator,,yes
+1,Asha Rao,Ravi Kumar,member,Ravi K|R Kumar,yes
+,,Priya Sharma,member,,yes
+,Hosts & staff,Sam Host,staff,,yes
+```
+
+| Column | Meaning |
+| --- | --- |
+| `group`, `communicator` | Group number and its communicator; blank if there are none |
+| `name` | Name as on the class list |
+| `role` | `member`, `communicator` or `staff` |
+| `aliases` | Other Zoom names for this person, separated by `\|` |
+| `listed` | `yes` if on the official class list |
+
+Small spelling differences match automatically. If someone still shows as "Not on roster", add their Zoom
+name to `aliases`. Never add phone numbers.
+
+## What you get
+
+| Output | Where |
+| --- | --- |
+| Live dashboard (refreshes every 60 s) | `data/raw/<date>/dashboard.html`; also `http://127.0.0.1:8765` when sharing is on |
+| Final report | `data/reports/<date>/report-<date>-<HHMM>.html` (`...-final.html` if rebuilt on a later day) |
+| Excel workbook | same name, `.xlsx` |
+| Copy for email | same name, ending `-email.html` |
+| CSVs | `people.csv`, `chat.csv`, `events.csv` in the same folder |
+| Raw recordings and logs | `data/raw/<date>/*.jsonl`, `data/raw/<date>/logs/` |
+
+**Sending by Gmail?** Attach the `-email.html` copy and the `.xlsx`. Gmail blocks the full HTML because its
+Download Excel button rebuilds a file inside the browser, which looks like malware to mail filters.
+
+### Rebuild a report
+
+The raw recordings are kept, so you can rebuild at any time, for example after fixing the class list:
+
+```powershell
+.venv\Scripts\python tools\live_dashboard.py --final --date 2026-01-07 --since 19:00 --seminar "My Seminar" --no-email
+```
+
+## Sharing the live dashboard
+
+Without `--no-share`, `session.py` publishes the dashboard through a free Cloudflare quick tunnel and prints
+the link (also saved in `data/raw/<date>/share_url.txt`).
+
+- **Anyone with the link can see participant names.**
+- It needs `cloudflared` on PATH or at `%USERPROFILE%\tools-bin\cloudflared.exe`. Without it, the session
+  runs with no link.
+- After the session the link shows the final report and closes an hour later (`--share-after MIN`).
+- A new link sometimes takes a while to start working (once, about an hour). Recording isn't affected.
+
+## Emailing the report
+
+1. `Copy-Item config.example.toml config.toml`, then set `[email] to` and `auto`.
+2. Turn on 2-Step Verification for the sending Gmail account and create an **app password**, then:
+   ```powershell
+   setx ZT_GMAIL_USER "your.address@gmail.com"
+   setx ZT_GMAIL_APP_PASSWORD "the16charapppassword"
+   ```
+   Open a new terminal afterwards.
+3. Test it: `.venv\Scripts\python tools\live_dashboard.py --test-email`
+
+With `auto = true` the report is emailed when a session ends. `--email` forces it, `--no-email` skips it, and
+`--to a@example.com,b@example.com` changes the recipients for one run.
+
+## How people are counted
+
+- **Attended** means joined at any point. There is no minimum stay.
+- **The class list decides roles.** For anyone not on it, the symbol before their Zoom name is used:
+
+| Symbol | Role |
+| --- | --- |
+| `%` | Host |
+| `^` or `*`, used by exactly one person | Leader |
+| The most common symbol other than `%` and `#`, if at least 30% of people use it | Participant |
+| `#`, and any other symbol | Assisting group |
+| None | Participant |
+
+- **`Guest / Inviter` names** (with a slash) are never treated as team, whatever symbol they start with.
+- **Breakout rooms:** each participant is placed in the room they were seen in most often.
+
+## Known limits
+
+- Zoom's window layout can change with an update and break the reading. `tools/probe_zoom.py` shows what Zoom exposes.
+- If a breakout room's title is missed in one reading, its people briefly show under the room above.
+- A guest whose name is close to a class-list name can be matched to that person. Check guest counts by eye.
+- The live dashboard loads its code once. Restart the session to see code changes there.
+
+## Troubleshooting
+
+| Problem | Try |
+| --- | --- |
+| Nobody is recorded | Open Participants, un-minimise Zoom, then check `data/raw/<date>/logs/record_raw.log` |
+| No breakout data | Open the Breakout Rooms window and expand every room |
+| No chat | Open the Chat panel. It is read at the start, every 20 minutes and at the end |
+| Share link doesn't open | Wait, or use `http://127.0.0.1:8765` on the same PC |
+| Someone shows as "Not on roster" | Add their Zoom name to `aliases`, then rebuild the report |
+
+## Scheduled weekly mode (older)
+
+The `zt` package in `src/` is the original unattended version: it samples the Participants panel on a schedule,
+merges volunteer "scribe" forms for discussion rooms, and emails a report. For most sessions use
+`tools/session.py` above.
+
+```powershell
+Copy-Item config.example.toml config.toml     # then edit it
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1   # Wednesdays 18:55, local time
+.venv\Scripts\python -m zt --config config.toml run                   # what the scheduler runs
+.venv\Scripts\python -m zt --config config.toml report --session 2026-01-07 --no-email
+.venv\Scripts\python -m zt --config config.toml import-raw --session 2026-01-07 [--with-rooms]
+```
+
+- It uses a separate, optional `roster.csv` next to `config.toml`, with columns `id,name`.
+- Its own breakout-room reading is off (`[rooms] enabled = false`) because it hasn't been verified in a live meeting.
+- `python -m zt sample --room room-7 --until 22:00` lets a team member record one room. Each laptop needs a
+  unique `observer` in its `config.toml`.
+
+### Scribe form (Google Forms, free)
+
+Create a form with these questions; the titles must match exactly:
+
+| Question | Type | Validation |
+| --- | --- | --- |
+| Session date | Short answer | Regex `^\d{4}-\d{2}-\d{2}$` (e.g. 2026-11-04), required |
+| Room number | Short answer | Number, required |
+| Your ID | Short answer | Number, required |
+| IDs present | Paragraph | "Comma-separated IDs (the number after each name)" |
+| IDs who spoke | Paragraph | same |
+| IDs with camera on | Paragraph | same |
+
+Responses → Link to Sheets. In the Sheet: File → Share → Publish to web → choose the responses
+tab → **CSV** → Publish, tick "Automatically republish". Paste the link into `scribe.csv_url`.
+The published CSV is readable by anyone with the link; it holds only IDs, no names.
+
+## Project layout
+
+| Path | What it is |
+| --- | --- |
+| `tools/session.py` | Runs a whole session: start here |
+| `tools/record_raw.py`, `tools/record_chat.py` | Read-only recorders |
+| `tools/live_dashboard.py` | Live page, final report and Excel content |
+| `tools/roster.py`, `tools/rawnames.py` | Class-list matching and Zoom name parsing |
+| `tools/xlsx.py`, `tools/serve_file.py` | Excel writer and local web server |
+| `src/zt/` | Scheduled mode, plus the shared config and email code |
+| `scripts/register_task.ps1` | Registers the weekly Windows task |
+| `tests/` | Test suite |
+
+Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md). Using an AI coding agent? See [AGENT.md](AGENT.md).
