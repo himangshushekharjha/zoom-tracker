@@ -316,8 +316,9 @@ def test_delete_refuses_when_session_json_cannot_be_read(tmp_path, monkeypatch):
     s = create(tmp_path, "S", NOW)
     _age(raw_dir(tmp_path, s.id), 3600)
     _lock(monkeypatch)
-    assert load(tmp_path, s.id).state == "failed"  # still listed
-    assert [x.id for x in list_sessions(tmp_path)] == [s.id]
+    with pytest.raises(PermissionError):
+        load(tmp_path, s.id)  # a caller must not get a blank session it might save back
+    assert [(x.id, x.state) for x in list_sessions(tmp_path)] == [(s.id, "failed")]  # still listed
     with pytest.raises(RuntimeError):
         delete(tmp_path, s.id)
     assert (raw_dir(tmp_path, s.id) / "session.json").exists()

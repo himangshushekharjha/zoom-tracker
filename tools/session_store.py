@@ -216,15 +216,16 @@ def _from_data(sid: str, data: dict | None) -> tuple[Session, bool]:
 
 
 def load(root: Path, sid: str) -> Session | None:
-    """The session, or None if there is none. A damaged or unreadable session.json gives a "failed" session."""
+    """The session, or None if there is none. A damaged session.json gives a "failed" session.
+
+    OSError if it cannot be read: a stand-in saved back would wipe the real one.
+    """
     folder = raw_dir(root, sid)
     try:
         data = _read_json(folder / "session.json")
     except FileNotFoundError:
         # Only plain date folders are old recordings; a newer id without the file is still being created.
         return _legacy_session(root, sid) if _DATE_ONLY_RE.fullmatch(sid) and folder.is_dir() else None
-    except OSError:
-        data = None
     return _from_data(sid, data)[0]
 
 
@@ -234,7 +235,14 @@ def list_sessions(root: Path) -> list[Session]:
         names = [p.name for p in (root / "raw").iterdir() if p.is_dir() and _ID_RE.fullmatch(p.name)]
     except FileNotFoundError:
         return []
-    found = [s for name in names if (s := load(root, name))]
+    found = []
+    for name in names:
+        try:
+            s = load(root, name)
+        except OSError:  # one locked file must not break the list
+            s = _from_data(name, None)[0]
+        if s:
+            found.append(s)
     return sorted(found, key=lambda s: (_aware(s.started), s.id), reverse=True)
 
 
