@@ -23,6 +23,8 @@ REPO = Path(__file__).resolve().parent.parent
 _ID_RE = re.compile(r"\d{4}-\d{2}-\d{2}[a-z0-9-]*", re.ASCII)
 _DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 _TITLE_RE = re.compile(r"<title>([^<]*?) · Seminar report")
+_SLUG_MAX = 60
+_LIVE_WINDOW_S = 600  # a damaged session whose files changed this recently may still be recording
 _RESERVED = {"con", "prn", "aux", "nul"} | {f"{dev}{n}" for dev in ("com", "lpt") for n in range(1, 10)}
 _RAW_FILES = ("panel.jsonl", "tiles.jsonl", "rooms.jsonl", "chat.jsonl")
 _TRIES = 20  # Windows: replacing a file that is open, or opening one being replaced, briefly gives PermissionError
@@ -48,17 +50,24 @@ def data_root() -> Path:
     return REPO / "data"
 
 
-def seminar_slug(name: str) -> str:
-    """'My Seminar' -> 'my-seminar' (folder and class-list file name).
+def _accented_latin(c: str) -> bool:
+    base, *marks = unicodedata.normalize("NFD", c)
+    return base.isascii() and base.isalpha() and all(map(unicodedata.combining, marks))
 
-    If letters other than accents would be lost, or nothing is left, a hash of the name keeps it unique.
+
+def seminar_slug(name: str) -> str:
+    """'My Seminar' -> 'my-seminar' (folder and class-list file name), at most 60 characters.
+
+    A hash of the name keeps it unique when nothing is left, when letters or digits other than accented Latin
+    letters would be lost, or when it has to be cut short.
     """
     name = name or ""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-    plain = (c for c in unicodedata.normalize("NFKD", name.lower()) if not unicodedata.combining(c))
-    if not slug or any(c.isalpha() and not c.isascii() for c in plain):
-        digest = hashlib.sha1(name.casefold().encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    digest = hashlib.sha1(name.casefold().encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    if not slug or any(c.isalnum() and not c.isascii() and not _accented_latin(c) for c in name.lower()):
         slug = f"{slug}-{digest}" if slug else digest
+    if len(slug) > _SLUG_MAX:
+        slug = f"{slug[:_SLUG_MAX - len(digest) - 1].rstrip('-')}-{digest}"
     return f"{slug}-seminar" if slug in _RESERVED else slug
 
 
@@ -92,7 +101,11 @@ def create(root: Path, seminar: str, now: datetime) -> Session:
             sid = f"{base}-{n}"
     s = Session(id=sid, seminar=seminar, utc_offset_min=now.utcoffset() // timedelta(minutes=1),
                 started=now.astimezone(timezone.utc).isoformat(timespec="seconds"))
-    save(root, s)
+    try:
+        save(root, s)
+    except Exception:
+        raw_dir(root, sid).rmdir()  # empty: the failed write removed its temp file
+        raise
     return s
 
 
@@ -119,12 +132,10 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def _read_json(path: Path) -> dict | None:
-    """The JSON object in `path`, or None if it is unreadable or not an object. FileNotFoundError if absent."""
+    """The JSON object in `path`, or None if its content is not one. OSError if it is absent or unreadable."""
     try:
         data = json.loads(_retry(lambda: path.read_text(encoding="utf-8")))
-    except FileNotFoundError:
-        raise
-    except (OSError, ValueError):
+    except ValueError:
         return None
     return data if isinstance(data, dict) else None
 
@@ -187,26 +198,34 @@ def _legacy_session(root: Path, sid: str) -> Session:
                    legacy=True)
 
 
-def load(root: Path, sid: str) -> Session | None:
-    """The session, or None if there is none. A damaged session.json gives a "failed" session."""
-    folder = raw_dir(root, sid)
-    try:
-        data = _read_json(folder / "session.json") or {}
-    except FileNotFoundError:
-        # Only plain date folders are old recordings; a newer id without the file is still being created.
-        return _legacy_session(root, sid) if _DATE_ONLY_RE.fullmatch(sid) and folder.is_dir() else None
+def _from_data(sid: str, data: dict | None) -> tuple[Session, bool]:
+    """(session, damaged) from the content of a session.json."""
+    data = data or {}
     known = {f.name for f in fields(Session)} - {"id", "legacy"}
     try:
         s = Session(id=sid, **{k: v for k, v in data.items() if k in known})
         zone(s.utc_offset_min)  # rejects a missing or impossible offset
         if _aware(s.started):
-            return s
+            return s, False
     except (TypeError, ValueError, OverflowError):
         pass
     name = data.get("seminar")
     return Session(id=sid, seminar=name if isinstance(name, str) else "", utc_offset_min=330,
                    started=_folder_start(sid), state="failed",  # keep the runner: delete() must still see it
-                   runner_pid=data.get("runner_pid"), runner_created=data.get("runner_created"))
+                   runner_pid=data.get("runner_pid"), runner_created=data.get("runner_created")), True
+
+
+def load(root: Path, sid: str) -> Session | None:
+    """The session, or None if there is none. A damaged or unreadable session.json gives a "failed" session."""
+    folder = raw_dir(root, sid)
+    try:
+        data = _read_json(folder / "session.json")
+    except FileNotFoundError:
+        # Only plain date folders are old recordings; a newer id without the file is still being created.
+        return _legacy_session(root, sid) if _DATE_ONLY_RE.fullmatch(sid) and folder.is_dir() else None
+    except OSError:
+        data = None
+    return _from_data(sid, data)[0]
 
 
 def list_sessions(root: Path) -> list[Session]:
@@ -230,15 +249,30 @@ def runner_alive(s: Session) -> bool:
         return False
 
 
+def _changed_recently(folder: Path) -> bool:
+    cutoff = time.time() - _LIVE_WINDOW_S
+    return any(p.stat().st_mtime > cutoff for p in folder.iterdir())
+
+
 def delete(root: Path, sid: str) -> None:
-    """Remove a session's recordings and reports. RuntimeError while it is still recording."""
-    folders = (raw_dir(root, sid), report_dir(root, sid))
-    s = load(root, sid)
-    if s and runner_alive(s):
-        raise RuntimeError(f"session {sid} is still running")
-    for folder in folders:
-        if folder.exists():
-            shutil.rmtree(folder)
+    """Remove a session's recordings and reports.
+
+    RuntimeError while it is, or may be, recording: its runner is alive, session.json cannot be read, or the
+    file is damaged and the folder changed in the last 10 minutes.
+    """
+    folder, reports = raw_dir(root, sid), report_dir(root, sid)
+    try:
+        s, damaged = _from_data(sid, _read_json(folder / "session.json"))
+    except FileNotFoundError:
+        pass  # an old recording, or nothing there: no runner to check
+    except OSError as e:
+        raise RuntimeError(f"session {sid} may be running: session.json cannot be read") from e
+    else:
+        if runner_alive(s) or (damaged and _changed_recently(folder)):
+            raise RuntimeError(f"session {sid} is, or may still be, running")
+    for path in (folder, reports):
+        if path.exists():
+            shutil.rmtree(path)
 
 
 def read_settings(root: Path) -> dict:

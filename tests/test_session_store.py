@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -294,3 +295,83 @@ def test_damaged_session_of_a_live_runner_cannot_be_deleted(tmp_path):
     with pytest.raises(RuntimeError):
         delete(tmp_path, s.id)
     assert raw_dir(tmp_path, s.id).exists()
+
+
+def _lock(monkeypatch):
+    """Every read now fails the way a file held by another program does."""
+    def locked(self, *args, **kwargs):
+        raise PermissionError(13, "locked")
+
+    monkeypatch.setattr(ss, "_TRIES", 2)
+    monkeypatch.setattr(Path, "read_text", locked)
+
+
+def _age(folder, seconds):
+    then = time.time() - seconds
+    for p in folder.iterdir():
+        os.utime(p, (then, then))
+
+
+def test_delete_refuses_when_session_json_cannot_be_read(tmp_path, monkeypatch):
+    s = create(tmp_path, "S", NOW)
+    _age(raw_dir(tmp_path, s.id), 3600)
+    _lock(monkeypatch)
+    assert load(tmp_path, s.id).state == "failed"  # still listed
+    assert [x.id for x in list_sessions(tmp_path)] == [s.id]
+    with pytest.raises(RuntimeError):
+        delete(tmp_path, s.id)
+    assert (raw_dir(tmp_path, s.id) / "session.json").exists()
+
+
+@pytest.mark.parametrize("text", ["{ half", "[]", "{}"])
+def test_damaged_session_is_deletable_only_once_its_files_are_quiet(tmp_path, text):
+    s = create(tmp_path, "S", NOW)
+    folder = raw_dir(tmp_path, s.id)
+    (folder / "session.json").write_text(text, encoding="utf-8")
+    (folder / "panel.jsonl").write_text("{}\n", encoding="utf-8")
+    _age(folder, 3600)
+    os.utime(folder / "panel.jsonl")  # a recorder may still be writing
+    with pytest.raises(RuntimeError):
+        delete(tmp_path, s.id)
+    assert folder.exists()
+    _age(folder, 11 * 60)
+    delete(tmp_path, s.id)
+    assert not folder.exists()
+
+
+def test_locked_settings_raise_instead_of_reading_as_empty(tmp_path, monkeypatch):
+    write_settings(tmp_path, {"minutes": 5})
+    _lock(monkeypatch)
+    with pytest.raises(PermissionError):
+        read_settings(tmp_path)
+
+
+@pytest.mark.parametrize("a, b", [("\uff21\uff22 2", "\uff23\uff24 2"), ("Batch \u0967", "Batch \u0968"),
+                                  ("Room \u2460", "Room \u2461")])
+def test_dropped_letters_or_digits_keep_names_apart(a, b):
+    assert seminar_slug(a) != seminar_slug(b)
+
+
+@pytest.mark.parametrize("name, slug", [("Crème Brûlée 2", "cr-me-br-l-e-2"), ("Ångström", "ngstr-m"),
+                                        ("Cafe\u0301", "cafe"), ("Q&A: part 1 \u2014 now!", "q-a-part-1-now")])
+def test_accents_and_punctuation_alone_keep_todays_slug(name, slug):
+    assert seminar_slug(name) == slug
+
+
+def test_long_names_are_capped_and_stay_distinct(tmp_path):
+    a, b = seminar_slug("a" * 200), seminar_slug("a" * 199 + "b")
+    assert len(a) <= 60 and len(b) <= 60 and a != b
+    assert seminar_slug("a" * 60) == "a" * 60
+    assert "--" not in seminar_slug("a" * 50 + " " + "b" * 50)
+    assert len(seminar_slug("योग " + "a" * 200)) <= 60
+    assert raw_dir(tmp_path, create(tmp_path, "a" * 200, NOW).id).is_dir()
+
+
+def test_create_removes_the_folder_if_the_first_save_fails(tmp_path, monkeypatch):
+    def broken(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ss.os, "replace", broken)
+    with pytest.raises(OSError, match="disk full"):
+        create(tmp_path, "S", NOW)
+    assert list((tmp_path / "raw").iterdir()) == []
