@@ -1,0 +1,248 @@
+import importlib.util
+import json
+import os
+import sys
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parent.parent / "tools"
+sys.path.insert(0, str(TOOLS))
+import session_store as ss  # noqa: E402
+from session_store import (Session, create, data_root, delete, list_sessions, load, raw_dir,  # noqa: E402
+                           read_settings, report_dir, runner_alive, save, seminar_slug, write_settings)
+from timeutil import IST, zone  # noqa: E402
+
+NOW = datetime(2026, 1, 7, 19, 0, tzinfo=IST)
+
+
+def _legacy(root, sid, title=None, ts="2026-01-05T13:30:00.000+00:00"):
+    d = root / "raw" / sid
+    d.mkdir(parents=True)
+    (d / "panel.jsonl").write_text('not json\n' + json.dumps({"ts": ts}) + "\n", encoding="utf-8")
+    if title is not None:
+        r = root / "reports" / sid
+        r.mkdir(parents=True)
+        (r / "report.html").write_text(f"<!doctype html><head><title>{title}</title>", encoding="utf-8")
+
+
+def test_slug_keeps_todays_value_for_latin_names():
+    assert seminar_slug("My Seminar") == "my-seminar"
+    assert seminar_slug(" Other Seminar 2! ") == "other-seminar-2"
+    assert seminar_slug("Café") == "caf"  # accents only: existing class-list files must still be found
+    assert seminar_slug("Cafe\u0301 Talk") == "cafe-talk"
+
+
+def test_slug_never_collides_or_breaks_on_windows():
+    a, b = seminar_slug("योग"), seminar_slug("ध्यान")
+    assert a and b and a != b
+    assert not a.startswith("-") and len(a) == 8
+    assert seminar_slug("My Seminar") == "my-seminar" and seminar_slug("CON") == "con-seminar"
+    assert seminar_slug("Com1") == "com1-seminar" and seminar_slug("console") == "console"
+    assert seminar_slug("योग 2") != seminar_slug("ध्यान 2")
+    assert seminar_slug("योग 2").startswith("2-")
+    assert seminar_slug("தமிழ் Talk") != seminar_slug("Talk")
+    assert seminar_slug("") and seminar_slug("!!!") != seminar_slug("???")
+    assert seminar_slug("ABC योग") == seminar_slug("abc योग")
+
+
+def test_live_dashboard_reexports_the_slug():
+    spec = importlib.util.spec_from_file_location("tools_live_dashboard_store", TOOLS / "live_dashboard.py")
+    ld = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ld)
+    assert ld.seminar_slug is seminar_slug
+
+
+def test_data_root_depends_on_the_installed_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(ss, "REPO", tmp_path / "app")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    (tmp_path / "app").mkdir()
+    assert data_root() == tmp_path / "app" / "data"
+    (tmp_path / "app" / "installed.marker").write_text("")
+    assert data_root() == tmp_path / "local" / "ZoomTrackerData"
+
+
+def test_create_save_load_round_trip(tmp_path):
+    s = create(tmp_path, "My Seminar", NOW)
+    assert s == Session(id="2026-01-07-1900-my-seminar", seminar="My Seminar", utc_offset_min=330,
+                        started="2026-01-07T13:30:00+00:00")
+    assert raw_dir(tmp_path, s.id) == tmp_path / "raw" / s.id and raw_dir(tmp_path, s.id).is_dir()
+    assert report_dir(tmp_path, s.id) == tmp_path / "reports" / s.id
+    assert load(tmp_path, s.id) == s
+    s.state, s.ended, s.runner_pid, s.runner_created = "done", "2026-01-07T14:30:00+00:00", 42, 1.5
+    save(tmp_path, s)
+    assert load(tmp_path, s.id) == s
+    assert [p.name for p in raw_dir(tmp_path, s.id).iterdir()] == ["session.json"]  # no temp files left
+    assert load(tmp_path, "2026-01-07-1900-missing") is None
+
+
+def test_create_uses_the_zone_of_now(tmp_path):
+    s = create(tmp_path, "S", datetime(2026, 1, 7, 23, 30, tzinfo=zone(-210)))
+    assert s.id == "2026-01-07-2330-s" and s.utc_offset_min == -210
+    assert s.started == "2026-01-08T03:00:00+00:00"
+
+
+def test_same_minute_sessions_get_two_folders(tmp_path):
+    a, b = create(tmp_path, "S", NOW), create(tmp_path, "S", NOW)
+    assert a.id == "2026-01-07-1900-s" and b.id == "2026-01-07-1900-s-2"
+    assert create(tmp_path, "S", NOW).id == "2026-01-07-1900-s-3"
+
+
+def test_racing_creates_never_share_a_folder(tmp_path):
+    ids, gate = [], threading.Barrier(8)
+
+    def go():
+        gate.wait()
+        ids.append(create(tmp_path, "S", NOW).id)
+
+    threads = [threading.Thread(target=go) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(set(ids)) == 8
+
+
+def test_save_retries_while_the_file_is_held_open(tmp_path, monkeypatch):
+    s = create(tmp_path, "S", NOW)
+    real, fails = os.replace, [PermissionError(), PermissionError()]
+
+    def flaky(src, dst):
+        if fails:
+            raise fails.pop()
+        real(src, dst)
+
+    monkeypatch.setattr(ss.os, "replace", flaky)
+    s.state = "done"
+    save(tmp_path, s)
+    assert load(tmp_path, s.id).state == "done" and not fails
+
+
+def test_failed_save_keeps_the_old_file_and_no_temp(tmp_path, monkeypatch):
+    s = create(tmp_path, "S", NOW)
+
+    def broken(src, dst):
+        raise OSError("disk")
+
+    monkeypatch.setattr(ss.os, "replace", broken)
+    s.state = "done"
+    with pytest.raises(OSError):
+        save(tmp_path, s)
+    assert load(tmp_path, s.id).state == "recording"
+    assert [p.name for p in raw_dir(tmp_path, s.id).iterdir()] == ["session.json"]
+
+
+@pytest.mark.parametrize("bad", ["..", "2026-01-07/../../x", "C:\\x", "", "2026-01-07\n", "2026-01-07A",
+                                 "2026-01-07\\..", "\u0968\u0966\u0968\u096c-01-07"])
+def test_ids_cannot_escape(tmp_path, bad):
+    for fn in (delete, load, raw_dir, report_dir):
+        with pytest.raises(ValueError):
+            fn(tmp_path, bad)
+
+
+def test_legacy_folder_is_listed_with_name_from_report(tmp_path):
+    _legacy(tmp_path, "2026-01-05", title="Old &amp; One · Seminar report 2026-01-05")
+    [s] = list_sessions(tmp_path)
+    assert (s.id, s.seminar, s.utc_offset_min, s.state, s.legacy) == ("2026-01-05", "Old & One", 330, "done", True)
+    assert s.started == "2026-01-05T13:30:00+00:00"
+    assert load(tmp_path, s.id) == s
+    assert not (tmp_path / "raw" / s.id / "session.json").exists()
+
+
+def test_legacy_folder_without_report_or_records(tmp_path):
+    (tmp_path / "raw" / "2026-01-05").mkdir(parents=True)
+    [s] = list_sessions(tmp_path)
+    assert s.seminar == "" and s.started.startswith("2026-01-0") and s.state == "done"
+
+
+def test_legacy_start_is_the_earliest_first_record(tmp_path):
+    _legacy(tmp_path, "2026-01-05")
+    (tmp_path / "raw" / "2026-01-05" / "chat.jsonl").write_text(
+        json.dumps({"ts": "2026-01-05T13:00:00+00:00"}) + "\n", encoding="utf-8")
+    assert load(tmp_path, "2026-01-05").started == "2026-01-05T13:00:00+00:00"
+
+
+def test_saving_a_legacy_session_writes_nothing(tmp_path):
+    _legacy(tmp_path, "2026-01-05")
+    save(tmp_path, load(tmp_path, "2026-01-05"))
+    assert not (tmp_path / "raw" / "2026-01-05" / "session.json").exists()
+
+
+def test_other_folders_are_not_listed(tmp_path):
+    assert list_sessions(tmp_path) == []
+    for name in ("old-backup", "2026-01-07-1900-half-made"):  # the second: create() has not saved yet
+        (tmp_path / "raw" / name).mkdir(parents=True)
+    (tmp_path / "raw" / "2026-01-06").write_text("a file")
+    assert list_sessions(tmp_path) == []
+    assert load(tmp_path, "2026-01-07-1900-half-made") is None
+
+
+def test_list_is_newest_first(tmp_path):
+    old = create(tmp_path, "B", datetime(2026, 1, 6, 9, 0, tzinfo=IST))
+    _legacy(tmp_path, "2026-01-05")
+    new = create(tmp_path, "A", NOW)
+    assert [s.id for s in list_sessions(tmp_path)] == [new.id, old.id, "2026-01-05"]
+
+
+@pytest.mark.parametrize("text", ["{ half", "[]", "{}", '{"seminar": "S", "utc_offset_min": 330, "started": "x"}'])
+def test_corrupt_session_json_does_not_break_the_list(tmp_path, text):
+    good = create(tmp_path, "Good", NOW)
+    bad = tmp_path / "raw" / "2026-01-08-1000-bad"
+    bad.mkdir()
+    (bad / "session.json").write_text(text, encoding="utf-8")
+    got = {s.id: s for s in list_sessions(tmp_path)}
+    assert got[good.id].state == "recording"
+    assert got["2026-01-08-1000-bad"].state == "failed"
+
+
+def test_unknown_keys_are_ignored_and_the_folder_names_the_session(tmp_path):
+    s = create(tmp_path, "S", NOW)
+    p = raw_dir(tmp_path, s.id) / "session.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d.update(id="..", later_field=1)
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert load(tmp_path, s.id) == s
+
+
+def test_runner_alive_needs_matching_create_time():
+    psutil = pytest.importorskip("psutil")
+    mine = psutil.Process().create_time()
+    s = Session(id="2026-01-07", seminar="", utc_offset_min=330, started=datetime.now(timezone.utc).isoformat(),
+                runner_pid=os.getpid(), runner_created=mine)
+    assert runner_alive(s)
+    s.runner_created = mine - 100
+    assert not runner_alive(s)
+    s.runner_pid, s.runner_created = None, None
+    assert not runner_alive(s)
+
+
+def test_delete_removes_raw_and_reports(tmp_path):
+    s = create(tmp_path, "S", NOW)
+    report_dir(tmp_path, s.id).mkdir(parents=True)
+    (report_dir(tmp_path, s.id) / "report.html").write_text("x")
+    keep = create(tmp_path, "S", NOW)
+    delete(tmp_path, s.id)
+    assert not raw_dir(tmp_path, s.id).exists() and not report_dir(tmp_path, s.id).exists()
+    assert raw_dir(tmp_path, keep.id).exists()
+    delete(tmp_path, s.id)  # already gone: fine
+
+
+def test_delete_refuses_a_running_session(tmp_path):
+    psutil = pytest.importorskip("psutil")
+    s = create(tmp_path, "S", NOW)
+    s.runner_pid, s.runner_created = os.getpid(), psutil.Process().create_time()
+    save(tmp_path, s)
+    with pytest.raises(RuntimeError):
+        delete(tmp_path, s.id)
+    assert raw_dir(tmp_path, s.id).exists()
+
+
+def test_settings_round_trip(tmp_path):
+    root = tmp_path / "data"
+    assert read_settings(root) == {}
+    write_settings(root, {"name": "योग", "minutes": 5})
+    assert read_settings(root) == {"name": "योग", "minutes": 5}
+    (root / "settings.json").write_text("[1", encoding="utf-8")
+    assert read_settings(root) == {}

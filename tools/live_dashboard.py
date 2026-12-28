@@ -31,6 +31,7 @@ BRIDGE_S = 180.0        # s: camera/presence ranges separated by less than this 
 from rawnames import ROLE_RE, STATUS_RE, parse_rooms, person  # noqa: E402,F401
 import roster as rostermod  # noqa: E402
 import xlsx  # noqa: E402
+from session_store import seminar_slug  # noqa: E402,F401
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_ROLES = {"%": "host", "^": "leader", "#": "assistant"}  # used when no per-session roles were inferred
@@ -41,11 +42,6 @@ SYMBOL_RULE = ("Roles from Zoom-name symbols, worked out per session: % is staff
                "leader; a symbol most people share counts as participant; any other symbol is the assisting group; "
                "no symbol is a participant. A class list overrides this.")
 SYM_STRIP_RE = re.compile(r"^[\W_]+")  # any leading run of non-alphanumeric characters (symbols, spaces)
-
-
-def seminar_slug(name: str) -> str:
-    """'My Seminar' -> 'my-seminar' (roster file name)."""
-    return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
 
 
 def resolve_roster(seminar: str, roster_arg=None, repo: Path | None = None):
