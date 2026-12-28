@@ -246,3 +246,51 @@ def test_settings_round_trip(tmp_path):
     assert read_settings(root) == {"name": "योग", "minutes": 5}
     (root / "settings.json").write_text("[1", encoding="utf-8")
     assert read_settings(root) == {}
+
+
+def test_polling_a_session_while_it_is_saved_never_sees_it_broken(tmp_path):
+    s = create(tmp_path, "S", NOW)
+    stop, seen = threading.Event(), []
+
+    def poll():
+        while not stop.is_set():
+            got = load(tmp_path, s.id)
+            seen.append(got.state if got else None)
+
+    reader = threading.Thread(target=poll)
+    reader.start()
+    try:
+        for _ in range(300):
+            save(tmp_path, s)
+    finally:
+        stop.set()
+        reader.join()
+    assert seen and set(seen) == {"recording"}
+
+
+def test_reads_retry_while_the_file_is_being_replaced(tmp_path, monkeypatch):
+    s = create(tmp_path, "S", NOW)
+    write_settings(tmp_path, {"minutes": 5})
+    real, fails = Path.read_text, []
+
+    def flaky(self, *args, **kwargs):
+        if fails:
+            raise fails.pop()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky)
+    fails[:] = [PermissionError(), PermissionError()]
+    assert load(tmp_path, s.id) == s
+    fails[:] = [PermissionError(), PermissionError()]
+    assert read_settings(tmp_path) == {"minutes": 5}
+
+
+def test_damaged_session_of_a_live_runner_cannot_be_deleted(tmp_path):
+    psutil = pytest.importorskip("psutil")
+    s = create(tmp_path, "S", NOW)
+    s.runner_pid, s.runner_created, s.started = os.getpid(), psutil.Process().create_time(), "garbled"
+    save(tmp_path, s)
+    assert load(tmp_path, s.id).state == "failed"
+    with pytest.raises(RuntimeError):
+        delete(tmp_path, s.id)
+    assert raw_dir(tmp_path, s.id).exists()

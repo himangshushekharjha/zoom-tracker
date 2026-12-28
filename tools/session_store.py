@@ -25,7 +25,7 @@ _DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 _TITLE_RE = re.compile(r"<title>([^<]*?) · Seminar report")
 _RESERVED = {"con", "prn", "aux", "nul"} | {f"{dev}{n}" for dev in ("com", "lpt") for n in range(1, 10)}
 _RAW_FILES = ("panel.jsonl", "tiles.jsonl", "rooms.jsonl", "chat.jsonl")
-_REPLACE_TRIES = 20  # Windows refuses to replace a file another process has open; readers hold it only briefly
+_TRIES = 20  # Windows: replacing a file that is open, or opening one being replaced, briefly gives PermissionError
 
 
 @dataclass
@@ -96,28 +96,34 @@ def create(root: Path, seminar: str, now: datetime) -> Session:
     return s
 
 
+def _retry(action):
+    """action(), tried again for up to a second while it raises PermissionError."""
+    for attempt in range(1, _TRIES + 1):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == _TRIES:
+                raise
+            time.sleep(0.05)
+
+
 def _write_json(path: Path, data: dict) -> None:
     """Atomic: a temp file beside `path`, then os.replace."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
-        for attempt in range(1, _REPLACE_TRIES + 1):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == _REPLACE_TRIES:
-                    raise
-                time.sleep(0.05)
+        _retry(lambda: os.replace(tmp, path))
     finally:
         Path(tmp).unlink(missing_ok=True)
 
 
 def _read_json(path: Path) -> dict | None:
-    """The JSON object in `path`, or None if it is unreadable or not an object."""
+    """The JSON object in `path`, or None if it is unreadable or not an object. FileNotFoundError if absent."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_retry(lambda: path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        raise
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -184,11 +190,11 @@ def _legacy_session(root: Path, sid: str) -> Session:
 def load(root: Path, sid: str) -> Session | None:
     """The session, or None if there is none. A damaged session.json gives a "failed" session."""
     folder = raw_dir(root, sid)
-    path = folder / "session.json"
-    if not path.is_file():
+    try:
+        data = _read_json(folder / "session.json") or {}
+    except FileNotFoundError:
         # Only plain date folders are old recordings; a newer id without the file is still being created.
         return _legacy_session(root, sid) if _DATE_ONLY_RE.fullmatch(sid) and folder.is_dir() else None
-    data = _read_json(path) or {}
     known = {f.name for f in fields(Session)} - {"id", "legacy"}
     try:
         s = Session(id=sid, **{k: v for k, v in data.items() if k in known})
@@ -199,7 +205,8 @@ def load(root: Path, sid: str) -> Session | None:
         pass
     name = data.get("seminar")
     return Session(id=sid, seminar=name if isinstance(name, str) else "", utc_offset_min=330,
-                   started=_folder_start(sid), state="failed")
+                   started=_folder_start(sid), state="failed",  # keep the runner: delete() must still see it
+                   runner_pid=data.get("runner_pid"), runner_created=data.get("runner_created"))
 
 
 def list_sessions(root: Path) -> list[Session]:
@@ -235,7 +242,10 @@ def delete(root: Path, sid: str) -> None:
 
 
 def read_settings(root: Path) -> dict:
-    return _read_json(root / "settings.json") or {}
+    try:
+        return _read_json(root / "settings.json") or {}
+    except FileNotFoundError:
+        return {}
 
 
 def write_settings(root: Path, d: dict) -> None:
