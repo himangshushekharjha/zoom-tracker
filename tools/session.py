@@ -7,7 +7,7 @@ Stop early:         powershell -File tools\stop_session.ps1   (or Ctrl+C in this
 Each run records into its own folder, <data>/raw/<date>-<HHMM>-<seminar>, described by its session.json.
 --session-id records into an existing one. Without it, a run of the same seminar that was cut off less than
 12 hours after it started is continued. Exit code 3: a runner is already alive; 2: no such session.
---since defaults to the session's start; --until to 12 hours from now. The PC is kept awake while this runs.
+--since defaults to the session's start; --until to 12 hours after it. The PC is kept awake while this runs.
 
 Children run in their own process group: Ctrl+C reaches only this
 script, which asks them to stop through the STOP file and then ignores further Ctrl+C until the final
@@ -192,7 +192,7 @@ def run_times(since, until, started: str, now: datetime) -> tuple[datetime, date
     first = parse_since(since, start.date(), now.tzinfo) if since else start
     if first - start > timedelta(hours=12):  # "23:50" for a session that started just after midnight
         first -= timedelta(days=1)
-    return first, parse_until(until, now) if until else now + DEFAULT_LENGTH
+    return first, parse_until(until, now) if until else start + DEFAULT_LENGTH
 
 
 def readable_sessions(data: Path) -> list:
@@ -328,7 +328,7 @@ def _stop_children(children, grace: float = 150.0, say=print) -> None:
 def _run(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--until", default=None,
-                    help="HH:MM (tomorrow if already past) or ISO with offset (default: 12 hours from now)")
+                    help="HH:MM (tomorrow if already past) or ISO with offset (default: 12 hours after the session's start)")
     ap.add_argument("--since", default=None, help="report start HH:MM or ISO (default: the session's start)")
     ap.add_argument("--data", default=None, help="data folder: raw/, reports/, rosters/ (default: the repo's data)")
     ap.add_argument("--session-id", default=None, help="record into this existing session")
@@ -396,14 +396,15 @@ def _run(argv=None) -> int:
     # repeated Ctrl+C must never abort the shutdown or the final report
     signal.signal(signal.SIGINT, lambda *_: interrupted.set())
 
+    # before the pid is saved: from then on a STOP file is a real request to stop this run
+    if stop.exists():
+        stop.unlink()
+        print(f"removed stale {stop}")
     me = psutil.Process()
     session.runner_pid, session.runner_created = me.pid, me.create_time()
     session.state, session.ended = "recording", None
     store.save(data, session)
 
-    if stop.exists():
-        stop.unlink()
-        print(f"removed stale {stop}")
     log_dir = store.raw_dir(data, session.id) / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     print(f"session {session.id} -> {log_dir.parent}")
