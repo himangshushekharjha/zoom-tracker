@@ -234,22 +234,154 @@ def crowd(tmp_path, spans):
     return raw
 
 
-def test_rows_missing_from_a_read_are_not_people_leaving(tmp_path):
+def test_rows_missing_from_reads_are_left_only_vaguely(tmp_path):
     page, export = report(crowd(tmp_path, [(range(0, 21), 81), (range(21, 61), 66)]))
-    text = shown(page)
-    assert "Left early · left" not in text and not re.search(r"Left \d\d:\d\d|left the room|In and out ·", text)
-    assert not [e for e in export["events"] if e[2].startswith("left")]
-    assert export["here_now"] in (None, 81)
+    assert not re.search(r"Left \d\d:\d\d", shown(page)) and "In and out ·" not in shown(page)
+    assert {e[2] for e in export["events"]} == {"left between 19:20 and 19:21"}
 
 
 def test_someone_who_did_leave_around_short_reads_has_no_exact_time(tmp_path):
     page, export = report(crowd(tmp_path, [(range(0, 21), 81), (range(21, 31), 66), (range(31, 61), 80)]))
     text = shown(page)
-    assert "Left between 19:20 and 19:31" in text and "Left 19:20" not in text
-    gone = [e for e in export["events"] if e[1] == CROWD[80]]
-    assert [e[2] for e in gone] == ["left between 19:20 and 19:31"]
+    assert "left between 19:20 and 19:21" in text and "Left 19:20" not in text
+    assert [e[2] for e in export["events"] if e[1] == CROWD[80]] == ["left between 19:20 and 19:21"]
 
 
 def test_slow_reading_does_not_hide_that_chat_gave_up(tmp_path):
     gave_up = {"record_chat": (NOW - timedelta(seconds=600)).isoformat()}
     assert said(health(tmp_path, [read(200)], gave_up=gave_up))[1].startswith("Chat stopped recording")
+
+
+# fix round 2: what a short read settles ---------------------------------------------------------------
+
+FORTY = [f"Person{a}{b} Demo" for a in "ABCDE" for b in "abcdefgh"]  # 40
+LAST = FORTY[39]
+FULL = list(range(40))
+SHORT = list(range(34))             # 85 % of 40: a short read
+SHORT_WITH_39 = [*range(33), 39]
+
+
+def forty(tmp_path, reads):
+    """reads = [(minute, row numbers read)] of a meeting of 40."""
+    raw = session_folder(tmp_path, [])
+    (raw / "panel.jsonl").write_text("".join(json.dumps(
+        {"ts": at(m), "status": "ok", "items": [f"{FORTY[i]}, Video on" for i in rows], "expected": 40,
+         "read_s": 1.0}) + "\n" for m, rows in reads), encoding="utf-8")
+    return raw
+
+
+def row_of(export, name):
+    return next(dict(zip(export["people_header"], r)) for r in export["people"] if r[0] == name)
+
+
+def minutes(export, name):
+    return float(next(v for k, v in row_of(export, name).items() if "present" in k.lower()))
+
+
+def events_of(export, name):
+    return [e[2] for e in export["events"] if e[1] == name]
+
+
+def late(page):
+    return sum("late" in f for f in flags(page))
+
+
+def test_unread_at_the_start_is_not_late(tmp_path):
+    reads = [(m, SHORT) for m in range(15)] + [(m, FULL) for m in range(15, 61)]
+    page, export = report(forty(tmp_path, reads))
+    assert events_of(export, LAST) == ["joined between 19:00 and 19:15"]
+    assert "Joined between 19:00 and 19:15" in shown(page) and late(page) == 0
+
+
+def test_unread_after_an_early_gap_is_not_late(tmp_path):
+    reads = [(m, SHORT) for m in range(0, 3)] + [(m, SHORT) for m in (20, 21)] + [(m, FULL) for m in range(22, 61)]
+    page, export = report(forty(tmp_path, reads))
+    assert events_of(export, LAST) == ["joined between 19:00 and 19:22"] and late(page) == 0
+
+
+def test_really_joining_late_is_still_late(tmp_path):
+    reads = [(m, SHORT) for m in range(0, 15)] + [(15, list(range(39)))] + [(m, SHORT) for m in range(16, 20)] + \
+            [(m, SHORT_WITH_39) for m in range(20, 41)]
+    page, export = report(forty(tmp_path, reads))
+    assert events_of(export, LAST) == ["joined between 19:15 and 19:20"] and late(page) == 1
+
+
+def test_short_reads_do_not_cost_minutes(tmp_path):
+    reads = [(m, FULL if m % 2 == 0 else SHORT) for m in range(61)]
+    page, export = report(forty(tmp_path, reads))
+    assert minutes(export, LAST) >= 60 and events_of(export, LAST) == [] and "In and out ·" not in shown(page)
+
+
+@pytest.mark.parametrize("missed,left", [(2, False), (3, True)])
+def test_three_short_reads_settle_that_someone_left(tmp_path, missed, left):
+    reads = [(m, FULL) for m in range(21)] + [(m, SHORT) for m in range(21, 21 + missed)] + \
+            [(m, SHORT_WITH_39) for m in range(21 + missed, 41)]
+    _, export = report(forty(tmp_path, reads))
+    assert bool(events_of(export, LAST)) == left
+
+
+def test_leaving_is_shown_when_only_short_reads_follow(tmp_path):
+    reads = [(m, FULL) for m in range(21)] + [(m, SHORT) for m in range(21, 41)]
+    raw = forty(tmp_path, reads)
+    page, export = report(raw)
+    assert "Left between 19:20 and 19:21" in shown(page).replace("left", "Left")
+    assert events_of(export, LAST) == ["left between 19:20 and 19:21"]
+    assert minutes(export, LAST) == 21
+    live = {}
+    ld.build(raw, T0, export=live, seminar="Demo", tz=IST)
+    assert live["here_now"] == 40  # Zoom's own count
+
+
+def test_a_full_read_settles_it_at_once(tmp_path):
+    reads = [(m, FULL) for m in range(11)] + [(11, SHORT), (12, list(range(39)))] + \
+            [(m, list(range(39))) for m in range(13, 31)]
+    _, export = report(forty(tmp_path, reads))
+    assert events_of(export, LAST) == ["left between 19:10 and 19:12"]
+
+
+def test_the_same_minute_is_said_once(tmp_path):
+    raw = forty(tmp_path, [(m, FULL) for m in range(11)])
+    lines = (raw / "panel.jsonl").read_text(encoding="utf-8").splitlines()
+    more = [{"ts": at(10 + s / 60), "status": "ok", "items": [f"{FORTY[i]}, Video on" for i in SHORT],
+             "expected": 40, "read_s": 1.0} for s in (15, 30, 45)]
+    more += [{"ts": at(m), "status": "ok", "items": [f"{FORTY[i]}, Video on" for i in SHORT], "expected": 40,
+              "read_s": 1.0} for m in range(11, 31)]
+    (raw / "panel.jsonl").write_text("\n".join(lines + [json.dumps(r) for r in more]) + "\n", encoding="utf-8")
+    page, export = report(raw)
+    assert "between 19:10 and 19:10" not in shown(page) and "Left 19:10" in shown(page)
+    assert not any("between" in e[2] for e in export["events"])
+
+
+def test_a_row_without_a_name_is_nobody(tmp_path):
+    reads = [(m, ["Ann", "Bob"]) for m in range(0, 11)]
+    raw = three_people(tmp_path, reads)
+    record = {"ts": at(11), "status": "ok", "items": ["Ann Demo, Video on", ", Video on", " (Host), Video off"],
+              "expected": 3, "read_s": 1.0}
+    (raw / "panel.jsonl").write_text((raw / "panel.jsonl").read_text(encoding="utf-8") + json.dumps(record) + "\n",
+                                     encoding="utf-8")
+    jl(raw / "tiles.jsonl", [{"ts": at(5), "status": "ok", "tiles": [", Computer audio unmuted,Video on, Active speaker"]}])
+    _, export = report(raw)
+    assert sorted(r[0] for r in export["people"]) == ["Ann Demo", "Bob Demo"]
+    assert rawnames.meeting_only(record)["items"] == ["Ann Demo, Video on"]
+    assert rawnames.parse_rooms([[0, "", "Level 0, Room 1, 1 participants"], [1, "", "Level 1, , "]])[0]["members"] == []
+
+
+def test_scrolling_keeps_two_people_with_one_name(monkeypatch):
+    rows = ["Ann", "Asha, Video on", "Asha, Video off", "Bob", "Cy", "Dev", "Eve", "Fay"]
+    top = [0]
+
+    def scroll(win, lst, notches):
+        top[0] = min(max(top[0] + notches, 0), len(rows) - 4)
+
+    monkeypatch.setattr(record_raw, "post_wheel", scroll)
+    monkeypatch.setattr(record_raw, "list_items", lambda lst: rows[top[0]:top[0] + 4])
+    monkeypatch.setattr(record_raw.time, "sleep", lambda s: None)
+    monkeypatch.setattr(record_raw, "wait_rows_change", lambda *a, **k: None)
+    got, _ = record_raw.wheel_collect(None, None, rows[:4], len(rows))
+    assert got == rows
+
+
+def test_slow_text_stays_beside_a_chat_that_gave_up(tmp_path):
+    gave_up = {"record_chat": (NOW - timedelta(seconds=600)).isoformat()}
+    tip = said(health(tmp_path, [read(200)], gave_up=gave_up))[1]
+    assert SLOW in tip and "Chat stopped recording" in tip and "Everything else" not in tip

@@ -40,6 +40,7 @@ HIDDEN = "Zoom's list is open but hides people. Clear its search box and open th
 HALF_READ = ("Zoom shows {} people but only {} can be read. Clear its search box, or make the Participants window "
              "taller.")
 LIST_GAVE_UP = "Names stopped being recorded at {}. Press Stop, then Start again."
+CHAT_STOPPED = "Chat stopped recording at {}."
 CHAT_GAVE_UP = "Chat stopped recording at {}. Everything else is still recorded."
 CHAT_CLOSED = "Chat is not being recorded. Open Chat in Zoom."
 ROOMS_CLOSED = ("Some breakout rooms are closed up. In the Breakout Rooms window, click the arrow next to each room.")
@@ -123,7 +124,9 @@ def health(session_dir: Path, started: datetime, now: datetime, tz=timezone.utc,
     elif (now - max(good[0] if good else started, started)).total_seconds() > ALERT_AFTER:
         alert = _why_not_read(panel, started)
         if not alert:  # slow: what can be fixed still gets said
-            tip = _to_fix(session_dir, started, now, gave_up) or _chat_gave_up(gave_up, tz) or SLOW
+            stopped = gave_up.get("record_chat")  # "everything else is recorded" would be untrue now
+            tip = _to_fix(session_dir, started, now, gave_up) or (
+                f"{CHAT_STOPPED.format(_hhmm(stopped, tz))} {SLOW}" if stopped else SLOW)
     if not alert and not tip:
         tip = _other_problem(session_dir, panel, started, now, tz, gave_up)
     return {"last_good": good[1]["ts"] if good else None, "alert": alert, "tip": tip}
@@ -192,11 +195,9 @@ def _other_problem(session_dir: Path, panel: _Tail, started: datetime, now: date
         if (not rooms or (now - rooms[0]).total_seconds() > ROOMS_STALE_AFTER
                 or rooms[1].get("status") == "window_closed"):
             return BREAKOUT_TIP
-    return _chat_gave_up(gave_up, tz)
-
-
-def _chat_gave_up(gave_up: dict, tz) -> str | None:
-    return CHAT_GAVE_UP.format(_hhmm(gave_up["record_chat"], tz)) if "record_chat" in gave_up else None
+    if "record_chat" in gave_up:
+        return CHAT_GAVE_UP.format(_hhmm(gave_up["record_chat"], tz))
+    return None
 
 
 def _closed_up(record: dict) -> bool:

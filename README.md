@@ -80,7 +80,9 @@ A time of more than 3 minutes without a complete reading of the list is named at
 finished session ("Not recorded: 19:40-20:00.", with "the PC was asleep" when that was seen). It isn't counted as
 time present, and nobody is marked as having left because of it. Someone first seen after it is shown as "Joined
 between 19:01 and 19:20", and not as late if the gap began in the first 10 minutes. Breakout rooms are only claimed
-when someone was seen in a room. A reading more than 3 rows short shows who is there, but nobody is taken to have left because of it.
+when someone was seen in a room. In a reading more than 3 rows short, whoever is listed is there; whoever isn't
+stays as before until a full reading, or 3 short ones in a row, settle that they left ("left between 19:20 and
+19:21"). Rows without a name are ignored.
 
 ## Class list (roster)
 

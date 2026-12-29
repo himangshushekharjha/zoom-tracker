@@ -18,6 +18,7 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -83,11 +84,11 @@ def read_panel(windows, scroll: bool = True) -> dict:
             best = None
             for attempts in range(1, MAX_ATTEMPTS + 1):
                 got, scrolled = wheel_collect(win, lst, items, expected)
-                if best is None or len(_unique(got)) > len(_unique(best)):
+                if best is None or len(meeting_rows(got)[0]) > len(meeting_rows(best)[0]):
                     best = got
                 joined = meeting_rows(best)[1]  # now that the heading has been seen
                 expected = total if joined is None else joined
-                found = len(_unique(best))  # try again while anyone seems missed
+                found = len(meeting_rows(best)[0])  # try again while anyone seems missed
                 if not expected or found >= expected - 3 or (expected >= 10 and found <= 3):
                     break
             items = best
@@ -157,9 +158,9 @@ def wait_rows_change(lst, before, timeout=0.5, poll=0.05) -> list:
 
 
 def wheel_collect(win, lst, first_page, expected):
-    """Scroll from the top to the bottom in steps, keeping each person once (first sighting),
-    then return to the top. Same-page duplicates (two people, same name) are kept."""
-    out, seen = [], set()
+    """Scroll from the top to the bottom in steps, then return to the top. Each name is kept as often as it was
+    seen in one screenful, so two people with one name stay two and the overlap between screens isn't counted."""
+    out, kept = [], Counter()
     step = max(1, len(first_page) // 2)
 
     def to_top():
@@ -178,12 +179,17 @@ def wheel_collect(win, lst, first_page, expected):
         prev = None
         for _ in range(120):
             page = list_items(lst)
-            fresh = [i for i in page if _row_key(i) not in seen]
-            out += fresh
-            seen |= {_row_key(i) for i in page}
+            fresh = [i for i in page if _row_key(i) not in kept]
+            on_page = Counter()
+            for item in page:
+                key = _row_key(item)
+                on_page[key] += 1
+                if on_page[key] > kept[key]:
+                    out.append(item)
+                    kept[key] += 1
             joined = meeting_rows(page)[1]
             expected = expected if joined is None else joined
-            if page == prev or sum(1 for inside, _ in seen if inside) >= expected:
+            if page == prev or sum(n for (inside, _), n in kept.items() if inside) >= expected:
                 break
             # adapt the step: keep some overlap between pages so nobody is skipped
             if page and not fresh and prev is not None:

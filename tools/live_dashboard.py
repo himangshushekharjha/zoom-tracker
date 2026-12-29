@@ -157,6 +157,53 @@ def slots(records, cap, gaps=()):
         yield r, seconds
 
 
+SHORT_MISSES = 3  # short reads in a row without someone before they are taken to have gone
+
+
+def settle_short(reads, gaps=()):
+    """What a read a few rows short says about who was there. Somebody listed is there. Somebody not listed keeps
+    the state they had until a full read, or SHORT_MISSES short reads in a row, settle that they are gone.
+    reads = [panel record with _ts, items, expected]. Returns (the records with the rows of those still there
+    added back, the _ts of the short ones, came {(person, first _ts listed): since}, left {(person, last _ts
+    listed): by}). came and left hold only arrivals and departures whose time isn't known to the reading."""
+    rows = []
+    for r in reads:
+        by_key = defaultdict(list)
+        for item in r["items"]:
+            by_key[ident_key(person(item))].append(item)
+        rows.append(by_key)
+    short = [bool(r.get("expected")) and len(r["items"]) < r["expected"] - 3 for r in reads]
+    ts = [r["_ts"] for r in reads]
+
+    def broken(a, b):
+        return any(ts[a] <= g < ts[b] for g, _ in gaps)
+
+    carried, came, left = [[] for _ in reads], {}, {}
+    for key in set().union(*rows):
+        prev, settled = None, None  # where they were last listed; the read that settled they had gone
+        for k in [i for i, found in enumerate(rows) if key in found] + [len(reads)]:
+            first = 0 if prev is None else prev + 1
+            settled = None
+            if prev is not None and k > first:
+                full = next((i for i in range(first, k) if not short[i]), None)
+                if (k if full is None else full) - first >= SHORT_MISSES:
+                    settled = first
+                else:
+                    settled = full
+                if settled is None:
+                    for i in range(first, k):
+                        carried[i] += rows[prev][key]
+                elif settled != first or short[first] or broken(prev, settled):
+                    left[(key, ts[prev])] = ts[settled]
+            if k < len(reads) and k and (prev is None or settled is not None):
+                full = next((i for i in range(k - 1, first - 1, -1) if not short[i]), None)
+                if full != k - 1 or broken(full, k):
+                    came[(key, ts[k])] = ts[full if full is not None else settled or 0]
+            prev = k
+    reads = [{**r, "items": r["items"] + more} if more else r for r, more in zip(reads, carried)]
+    return reads, {t for t, s in zip(ts, short) if s}, came, left
+
+
 def room_label(name: str) -> str:
     return name if name.lower().startswith("room") else f"Room {name}"
 
@@ -909,7 +956,7 @@ JL_CHIPS = (("all", "All"), ("early", "Left early"), ("late", "Joined late"), ("
 
 
 def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of, fmt_t, grace_s=180.0,
-               not_read=(), before_gap=None, after_gap=None) -> dict:
+               not_read=(), came=None, gone_by=None) -> dict:
     """The 'Joins & leaves' model from merged people: rows with status early | late | inout | stay | in, chip counts
     and the default chip. last_seen(person) = latest sighting in the main list or a breakout room; end = last complete
     list read of the session. Left early = last seen more than grace_s before `end`."""
@@ -921,9 +968,10 @@ def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of,
         gaps = count_gaps(p.get("spans", []), breakout, not_read=not_read)
         seen = max(p["last"], last_seen(p) or p["last"])
         after = room = False
-        hole = (after_gap or {}).get(p["first"])  # when the gap before their first sighting began
-        came = f"between {fmt_t(hole)} and {fmt_t(p['first'])}" if hole else fmt_t(p["first"])
-        late = p["first"] > late_cut and not (hole and hole <= late_cut)
+        # when the arrival isn't known to the reading: the earliest it can have been
+        hole = next((came[z, p["first"]] for z in p.get("zoom", ()) if came and (z, p["first"]) in came), None)
+        arrived = f"between {fmt_t(hole)} and {fmt_t(p['first'])}" if hole else fmt_t(p["first"])
+        late = (hole or p["first"]) > late_cut
         # the session ended (or the page was built) while breakout rooms were still open: people who vanished when
         # the rooms opened are in a room the recorder cannot see, not gone
         open_end = bool(breakout and end and (end - breakout[1]).total_seconds() <= grace_s)
@@ -935,17 +983,17 @@ def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of,
             after = bool(breakout and breakout[0] <= seen <= breakout[1] + timedelta(seconds=grace_s))
             st, text = "early", ""
         elif late:
-            st, text = "late", f"Joined {came}" if hole else "Joined late"
+            st, text = "late", f"Joined {arrived}" if hole else "Joined late"
         elif gaps >= 2:
             st, text = "inout", f"In and out · {gaps} gaps"
         elif not final and p["key"] in in_now:
             st, text = "in", "In the meeting"
         else:
-            st, text = "stay", f"Joined {came}" if hole else "Stayed"
-        gone = (before_gap or {}).get(seen)
+            st, text = "stay", f"Joined {arrived}" if hole else "Stayed"
+        gone = next((gone_by[z, seen] for z in p.get("zoom", ()) if gone_by and (z, seen) in gone_by), None)
         rows.append(dict(p=p, name=p["name"], kind=p["kind"], group=group_of(p), first=p["first"], last=seen,
                          present=p["present"], gaps=gaps, status=st, text=text, after=after, room=room,
-                         came=came, hole=bool(hole),
+                         came=arrived, hole=bool(hole),
                          left=f"between {fmt_t(seen)} and {fmt_t(gone)}" if gone else fmt_t(seen)))
         if st == "early":
             rows[-1]["text"] = f"Left early · left {rows[-1]['left']}" + (" (after breakouts)" if after else "")
@@ -1572,6 +1620,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     hosts = {ident_key(person(i)) for r in panel_all for i in r.get("items", []) if host_row(i)}
     panel_all = [meeting_only(r) for r in panel_all]
     tiles_all = load(raw_dir / "tiles.jsonl", everything)
+    tiles_all = [{**r, "tiles": [t for t in r["tiles"] if person(t)]} if "tiles" in r else r for r in tiles_all]
     rooms_all = load(raw_dir / "rooms.jsonl", everything)
     # what wasn't recorded: between good reads, and from the Start to the first and from the last to the Stop
     meta = session_times(raw_dir)
@@ -1592,7 +1641,6 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         return False
 
     panel = [r for r in panel_all if r["_ts"] >= since and r.get("status") == "ok"]
-    after_gap = {b: a for a, b in rec_gaps if b != rec_start}  # first read after a gap -> when the gap began
     ok_reads = [r for r in panel if read_complete(r)]
     ok_ids = {id(x) for x in ok_reads}
     # Zoom's own header count (expected) is the truth even when the row read was partial; a read whose header
@@ -1605,9 +1653,16 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     away_set = set(away_ts)
     full = [r for r in ok_reads if r["_ts"] not in away_set]  # away reads = unknown, not absent
     partial = [r for r in panel if id(r) not in ok_ids]
-    # a read a few rows short still shows who is there, but not who has gone
-    short = {r["_ts"] for r in full if r.get("expected") and len(r["items"]) < r["expected"] - 3}
-    sure_ts = max((r["_ts"] for r in full if r["_ts"] not in short), default=None)
+    full, short, came, gone_by = settle_short(full, rec_gaps)
+
+    def span(verb, a, b):
+        return f"{verb} between {a.astimezone(tz):%H:%M} and {b.astimezone(tz):%H:%M}"
+
+    def vague(times):  # both ends in one minute: that minute is the answer
+        return {k: v for k, v in times.items()
+                if k[1].astimezone(tz).strftime("%H:%M") != v.astimezone(tz).strftime("%H:%M")}
+
+    came, gone_by = vague(came), vague(gone_by)
     tiles = [r for r in tiles_all if r["_ts"] >= since and r.get("status") == "ok"]
 
     stats = defaultdict(lambda: {"present": 0.0, "camera": 0.0, "unmuted": 0.0, "speak": 0.0, "turns": 0,
@@ -1720,7 +1775,10 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     for s in stats.values():
         s.setdefault("devices", 1)
 
-    now_count = len({ident_key(person(i)) for i in full[-1]["items"]}) if full else 0
+    def headcount(r):  # a short read: Zoom's own count, not the rows
+        return r["expected"] if r["_ts"] in short else len({ident_key(person(i)) for i in r["items"]})
+
+    now_count = headcount(full[-1]) if full else 0
     expected = full[-1].get("expected") if full else None
     total_speak = sum(s["speak"] for s in stats.values()) or 1
     has_speech = any(s["speak"] > 0 for s in stats.values())
@@ -1810,10 +1868,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     matched_keys = {k for k in chats if k in stat_keys}
 
     # ---- joins & leaves ------------------------------------------------------------
-    listed = [{display(ident_key(person(i))) for i in r["items"]} for r in full]
-    sets = []
-    for r, names in zip(full, listed):
-        sets.append(names | sets[-1] if sets and r["_ts"] in short else names)
+    sets = [{display(ident_key(person(i))) for i in r["items"]} for r in full]
     present_now = set(sets[-1]) if sets else set()
     no_chat_now = sorted(n for n in present_now if chat_key(n) not in chat_keys)
     n_chat_seen = sum(1 for k in matched_keys for n in stat_keys[k] if stats[n]["present"] > 0)
@@ -1832,25 +1887,12 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                     events.append((full[idx]["_ts"], "leave", p))
         seen_ever |= cur
     move_label = {}  # (name, ts) -> label of a synthetic breakout event
-    # someone last seen in the read before a gap left at some time during it, not at that minute
-    before_gap = {max(r["_ts"] for r in ok_reads if r["_ts"] <= a): b
-                  for a, b in rec_gaps if any(r["_ts"] <= a for r in ok_reads)}
-    for r, nxt in zip(full, full[1:]):  # likewise before reads too short to show who had gone
-        sure = next((x["_ts"] for x in full if x["_ts"] > r["_ts"] and x["_ts"] not in short), None)
-        if nxt["_ts"] in short and sure:
-            before_gap.setdefault(r["_ts"], sure)
-    for idx in range(1, len(full)):
-        a = full[idx - 1]["_ts"]
-        if a in before_gap:
-            said = f"left between {a.astimezone(tz):%H:%M} and {before_gap[a].astimezone(tz):%H:%M}"
-            move_label.update({(n, t): said for t, k, n in events if k == "leave" and t == full[idx]["_ts"]})
+    came = {(display(k), t): v for (k, t), v in came.items()}
+    gone_by = {(display(k), t): v for (k, t), v in gone_by.items()}
+    before = {r["_ts"]: full[i]["_ts"] for i, r in enumerate(full[1:])}  # read -> the one before it
     for t, k, n in events:
-        if k != "leave" or (n, t) in move_label:
-            continue
-        idx = next(i for i, r in enumerate(full) if r["_ts"] == t)
-        j = next((i for i in range(idx - 1, -1, -1) if n in listed[i]), None)
-        if j is not None and j < idx - 1:
-            move_label[(n, t)] = f"left between {full[j]['_ts'].astimezone(tz):%H:%M} and {t.astimezone(tz):%H:%M}"
+        if k == "leave" and (n, before[t]) in gone_by:
+            move_label[(n, t)] = span("left", before[t], gone_by[(n, before[t])])
     for t, k, n, label in breakout_events(away_ts, rooms_reads, [(r["_ts"], st) for r, st in zip(full, sets)],
                                           lambda x: display(ident_key(person(x))),
                                           [(t, n) for t, k, n in events if k == "leave"]):
@@ -1874,9 +1916,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                     add_span(room_spans[chat_key(mem["name"])][room["room"]], t, end, bridge=90)
 
     for t, k, n in events:
-        if k in ("join", "rejoin") and t in after_gap:
-            move_label[(n, t)] = (f"{EV_TXT[k][1]} between {after_gap[t].astimezone(tz):%H:%M} and "
-                                  f"{t.astimezone(tz):%H:%M}")
+        if k in ("join", "rejoin") and (n, t) in came:
+            move_label[(n, t)] = span(EV_TXT[k][1], came[(n, t)], t)
 
     def leave_label(name, t):
         """'→ Room N' when seen in a room afterwards, 'left Zoom' when absent from expanded rooms reads within 10 min after, else generic."""
@@ -1970,9 +2011,9 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         if s["present"] and s["camera"] == 0:
             tags.append("never")
         # first seen after a gap that began early: they may have been there in time
-        if s["first"] and s["first"] > late_cut and not (s["first"] in after_gap and after_gap[s["first"]] <= late_cut):
+        if s["first"] and came.get((name, s["first"]), s["first"]) > late_cut:
             tags.append("late")
-        if s["last"] and sure_ts and (sure_ts - s["last"]).total_seconds() > 180:
+        if s["last"] and last_full_ts and (last_full_ts - s["last"]).total_seconds() > 180:
             tags.append("early")
         if s["hand_n"]:
             tags.append("raised")
@@ -1997,7 +2038,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     gm = group_model(roster, order, chats, chat_key, found) if roster else None
     kinds = {z: p["kind"] for p in merge_people(order, gm, roster, roles, hosts, found) for z in p["zoom"]}
     # ---- series for charts/sparklines ---------------------------------------------
-    series = [(r["_ts"], len({ident_key(person(i)) for i in r["items"]}),
+    series = [(r["_ts"], headcount(r),
                len({ident_key(person(i)) for i in r["items"] if "video on" in i.lower()})) for r in full]
     peak = max(series, key=lambda x: x[1]) if series else None
 
@@ -2223,8 +2264,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         return max((room_last[k] for k in [chat_key(z) for z in p["zoom"]] + [chat_key(p["name"])] if k in room_last),
                    default=None)
 
-    jl = join_leave(people, late_base, breakout, in_now, final, last_seen, sure_ts, group_text, fmt_t,
-                    not_read=rec_gaps + [(t, t) for t in short], before_gap=before_gap, after_gap=after_gap)
+    jl = join_leave(people, late_base, breakout, in_now, final, last_seen, last_full_ts, group_text, fmt_t,
+                    not_read=rec_gaps, came=came, gone_by=gone_by)
 
     rows = table_rows(people, gm, jl, in_now, final, {k: w for k, (_, w) in waits.items()}, cam_now_p,
                       lambda q: details(q["primary"], q["stats"], q["zoom"]), fmt_t, found)
@@ -2283,7 +2324,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                              cell("; ".join(f"{k} x{v}" for k, v in sorted(s["react"].items(), key=lambda kv: (-kv[1], kv[0])))),
                              p["messages"], cell(p["rooms"]), COUNTED_AS.get(p["cat"], ""), cell("; ".join(p["zoom"]))]
                             + ([cell(v) for v in group_cols(gm, p["primary"])] if gm else []))
-        export["here_now"] = len(in_now) if full else None  # never read is not nobody
+        export["here_now"] = (now_count if full[-1]["_ts"] in short else len(in_now)) if full else None  # never read is not nobody
         export["not_recorded"] = not_recorded_lines
         export["listed"] = None
         if gm:

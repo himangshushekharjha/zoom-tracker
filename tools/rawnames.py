@@ -29,8 +29,8 @@ _ADMIT_RE = re.compile(r",\s*Press Space to admit\.?\s*$", re.I)
 
 
 def in_meeting(item: str) -> bool:
-    """False for a section heading and for somebody still in the waiting room."""
-    return not (_HEADING_RE.match(item) or _ADMIT_RE.search(item))
+    """False for a section heading, for somebody still in the waiting room and for a row without a name."""
+    return not (_HEADING_RE.match(item) or _ADMIT_RE.search(item)) and bool(person(item))
 
 
 def waiting(item: str) -> bool:
@@ -162,6 +162,6 @@ def parse_rooms(nodes) -> list:
             rooms.append({"room": m.group(1), "count": int(m.group(2)), "members": []})
             continue
         mem = parse_member(name)
-        if mem and rooms:
+        if mem and mem[0] and rooms:
             rooms[-1]["members"].append({"name": mem[0], "joined": "not joined" not in mem[1].lower()})
     return rooms
