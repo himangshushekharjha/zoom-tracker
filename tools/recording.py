@@ -18,7 +18,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import session  # noqa: E402
 import session_store as store  # noqa: E402
-from rawnames import good_read, meeting_only, meeting_rows, parse_rooms, read_times  # noqa: E402
+from rawnames import good_read, meeting_only, meeting_rows, parse_rooms, person, read_times  # noqa: E402
 from session_store import Session  # noqa: E402
 from timeutil import parse_until, zone  # noqa: E402
 
@@ -146,7 +146,7 @@ def _why_not_read(newest) -> tuple:
         return HIDDEN, None
     record = meeting_only(record)
     if status == "ok" and isinstance(record.get("expected"), int):
-        return HALF_READ.format(record["expected"], len(record.get("items") or [])), None
+        return HALF_READ.format(record["expected"], len({person(i) for i in record.get("items") or []})), None
     return UNREADABLE, None
 
 

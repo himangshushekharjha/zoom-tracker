@@ -281,3 +281,10 @@ def test_closing_the_chat_later_is_noticed_without_a_pass(tmp_path, monkeypatch)
 def test_one_missed_look_does_not_scroll_the_chat_again(tmp_path, monkeypatch):
     passes, _ = chat_run(tmp_path, monkeypatch, lambda t: not 100 <= t < 115, 500)
     assert len(passes) == 2
+
+
+def test_the_half_read_message_counts_each_name_once(tmp_path):
+    record = read(5, rows=40, expected=44, partial=True)
+    record["items"] += ["Person 0"] * 4
+    got = health(tmp_path, [read(200), record])
+    assert got["alert"].startswith("Zoom shows 44 people but only 40 can be read.")
