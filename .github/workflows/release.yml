@@ -1,0 +1,99 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e ".[windows,dev]"
+      - run: python -m pytest -q
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build the installer
+        run: ./packaging/build.ps1 -InstallInno -Version $env:GITHUB_REF_NAME.TrimStart("v")
+      - name: Install, update and uninstall it
+        run: |
+          $ErrorActionPreference = "Stop"
+          $program = "$env:LOCALAPPDATA\Programs\ZoomTracker"
+          $data = "$env:LOCALAPPDATA\ZoomTrackerData"
+          $env:BROWSER = "C:/Windows/System32/cmd.exe /c rem %s"  # no browser window on the runner
+
+          function Invoke-Silently($exe) {
+              $run = Start-Process $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+              if ($run.ExitCode -ne 0) { throw "$exe failed (exit $($run.ExitCode))" }
+          }
+          function Start-Tracker {
+              $app = Start-Process "$program\python\pythonw.exe" -ArgumentList "`"$program\tools\app.py`"" -PassThru
+              foreach ($try in 1..60) {
+                  Start-Sleep -Seconds 1
+                  try {
+                      $port = (Get-Content "$data\app.json" -Raw | ConvertFrom-Json).port
+                      if ((Invoke-RestMethod "http://127.0.0.1:$port/ping").app -eq "zoom-tracker") { return $app }
+                  } catch { }
+              }
+              throw "/ping did not answer"
+          }
+
+          Invoke-Silently build\ZoomTrackerSetup.exe
+          $app = Start-Tracker
+          Invoke-Silently build\ZoomTrackerSetup.exe  # an update over the running, idle app
+          if (-not $app.HasExited) { throw "the update left the old app running" }
+          $app = Start-Tracker
+          Invoke-Silently "$program\unins000.exe"
+          # the uninstaller carries on in a copy of itself after the first process ends
+          foreach ($try in 1..60) { if (Test-Path $program) { Start-Sleep -Seconds 1 } }
+          if (-not $app.HasExited) { throw "the uninstaller left the app running" }
+          if (Test-Path $program) { throw "the program folder is still there" }
+          if (-not (Test-Path $data)) { throw "a silent uninstall removed the data" }
+      - name: Checksum
+        run: |
+          $hash = (Get-FileHash build\ZoomTrackerSetup.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  ZoomTrackerSetup.exe" | Set-Content build\SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: |
+            build/ZoomTrackerSetup.exe
+            build/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: dist
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/ZoomTrackerSetup.exe dist/SHA256SUMS.txt
+          --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --generate-notes

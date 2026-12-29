@@ -7,6 +7,7 @@ config.toml
 roster.csv
 zoom_uia_dump*.txt
 .superpowers/
+build/
 
 # local only: personal notes, participant data, old planning docs
 .claude/

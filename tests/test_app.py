@@ -1,16 +1,20 @@
 """app.py, what the icon runs: one copy at a time. No Zoom, browser window or message box."""
 import json
+import subprocess
 import sys
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import psutil
 import pytest
 
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(TOOLS))
 import app  # noqa: E402
+import session_store as store  # noqa: E402
 from test_recording import wait_until  # noqa: E402
 from test_web_app import Client, StandInChecker  # noqa: E402
 
@@ -112,3 +116,63 @@ def test_a_copy_that_does_not_answer_gets_no_token(tmp_path, monkeypatch):
         assert launch.run() == 1 and not launch.opened and "already running" in launch.shown[0]
     finally:
         app._release(held)
+
+
+# ---- --quit: what the installer and uninstaller run before they touch the program ---------------------
+
+def quit_for_setup(root, launch=None, **options):
+    mutex = launch.options["mutex"] if launch else f"Local\\ZoomTrackerTest-{uuid.uuid4().hex}"
+    return app.close_for_setup(root, mutex=mutex, **{"wait": 5.0, **options})
+
+
+def test_setup_may_go_on_when_nothing_runs_and_makes_no_data_folder(tmp_path):
+    assert quit_for_setup(tmp_path / "data") == 0
+    assert not (tmp_path / "data").exists()
+
+
+def test_setup_closes_an_idle_app(tmp_path):
+    launch = Launch(tmp_path / "data").start()
+    assert quit_for_setup(launch.root, launch) == 0
+    launch.thread.join(timeout=10)
+    assert launch.code == 0 and not launch.thread.is_alive()
+
+
+def test_setup_waits_while_recording_even_with_the_app_closed(tmp_path):
+    root = tmp_path / "data"
+    s = store.create(root, "Demo Seminar", datetime.now().astimezone())
+    me = psutil.Process()
+    s.runner_pid, s.runner_created = me.pid, me.create_time()  # this process stands in for the runner
+    store.save(root, s)
+    assert quit_for_setup(root) == app.SETUP_RECORDING
+
+
+def test_setup_leaves_the_app_open_while_it_builds_a_report(tmp_path, monkeypatch):
+    monkeypatch.setattr("recording.Recorder.building", lambda self, sid=None: True)
+    launch = Launch(tmp_path / "data").start()
+    try:
+        assert quit_for_setup(launch.root, launch) == app.SETUP_RECORDING
+        assert launch.thread.is_alive()
+    finally:
+        monkeypatch.undo()
+        assert launch.client().post("/api/quit").status == 200
+        launch.thread.join(timeout=10)
+
+
+def test_setup_stops_for_an_app_that_does_not_answer(tmp_path):
+    mutex = f"Local\\ZoomTrackerTest-{uuid.uuid4().hex}"
+    held = app._claim(mutex)
+    try:
+        assert app.close_for_setup(tmp_path, mutex=mutex, wait=0.3) == app.SETUP_NOT_CLOSED
+    finally:
+        app._release(held)
+
+
+def test_setup_waits_for_processes_of_the_installed_python(tmp_path):
+    program = Path(psutil.Process().exe()).parent  # as if this test's python were the installed one
+    real = psutil.Process().exe()  # not a venv's python.exe, which only starts another
+    child = subprocess.Popen([real, "-c", "import time; time.sleep(30)"])
+    try:
+        assert quit_for_setup(tmp_path, program=program, wait=0.5) == app.SETUP_NOT_CLOSED
+    finally:
+        child.kill()
+        child.wait()

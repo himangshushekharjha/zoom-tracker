@@ -12,7 +12,7 @@ admin access, API key or bot is needed.
 
 ## Quick start
 
-You need Windows, Python 3.11+ and the Zoom desktop app.
+You need Windows, Python 3.13 and the Zoom desktop app.
 
 ```powershell
 python -m venv .venv
@@ -83,8 +83,8 @@ between 19:01 and 19:20", and not as late if the gap began in the first 10 minut
 when someone was seen in a room. In a reading more than 3 rows short, whoever is listed is there; whoever isn't
 stays as before. A full reading settles at once that they left. So do 3 short readings in a row, but only if the rows
 missing from all 3 are no more than the number by which Zoom's own count is below the people taken to be present
-("left between 19:20 and 19:21"); if Zoom's count hasn't dropped, nobody is marked as left. When it can't tell, people
-are kept as present until the next full reading. More than 3 minutes of only short readings is
+("left between 19:20 and 19:21"); if Zoom's count isn't below the number taken to be present, nobody is marked as
+left. When it can't tell, people are kept as present until the next full reading. More than 3 minutes of only short readings is
 named at the top and under the finished session ("Only part of the list could be read: 19:30-20:00."). Rows without a name are ignored.
 
 ## Class list (roster)

@@ -1,4 +1,8 @@
 import importlib.util
+import os
+import shutil
+import subprocess
+import sys
 from argparse import Namespace
 from pathlib import Path
 
@@ -100,3 +104,21 @@ def test_children_get_their_own_process_group():
     import subprocess
     session = load("session")
     assert session.NEW_GROUP == getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell script")
+@pytest.mark.parametrize("installed", [False, True])
+def test_stop_session_script_writes_where_the_session_looks(tmp_path, installed):
+    program = tmp_path / "program"
+    (program / "tools").mkdir(parents=True)
+    script = shutil.copy(TOOLS / "stop_session.ps1", program / "tools")
+    if installed:
+        (program / "installed.marker").write_text("")
+    local = tmp_path / "local"
+    ran = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+                         env={**os.environ, "LOCALAPPDATA": str(local)}, capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    data, other = local / "ZoomTrackerData", program / "data"
+    if not installed:
+        data, other = other, data
+    assert (data / "STOP").is_file() and not other.exists()

@@ -1,6 +1,7 @@
 """What the Zoom Tracker icon runs: the local server and the browser page, one copy at a time.
 
 Meant for pythonw, so there is no console: a failure to start is shown in a message box.
+`app.py --quit` is for the installer: it closes an idle app, and says no while something records.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -22,6 +24,8 @@ MUTEX_NAME = "Local\\ZoomTracker"
 IDLE_LIMIT = 600.0  # s without a request, and nothing recording, before the app closes
 JOIN_FOR = 10.0     # s to wait for the running copy to answer
 _ALREADY_EXISTS = 183
+SETUP_RECORDING = 3   # --quit exit codes, also in packaging/installer.iss. Not 1: a crash exits 1
+SETUP_NOT_CLOSED = 4
 
 
 def _kernel32():
@@ -103,6 +107,57 @@ def _serve(root: Path, make_checker, open_browser, idle_limit: float, tick: floa
         saved.unlink(missing_ok=True)
 
 
+def _quit(url: str) -> int | None:
+    """Ask the running copy to close: its answer's status, or None."""
+    parts = urlsplit(url)
+    connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=15)  # quit waits for a Start
+    try:
+        connection.request("POST", "/api/quit", "{}", {
+            "Cookie": f"zt{parts.port}={parts.query.removeprefix('t=')}", "X-Zoom-Tracker": "1",
+            "Content-Type": "application/json"})
+        return connection.getresponse().status
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+
+
+def _runs_from(folder: Path) -> bool:
+    """Another process's program is inside `folder`, so its files can't be replaced yet."""
+    import psutil
+    folder = os.path.normcase(folder.resolve()) + os.sep
+    return any(os.path.normcase(p.info["exe"] or "").startswith(folder) and p.pid != os.getpid()
+               for p in psutil.process_iter(["exe"]))
+
+
+def close_for_setup(root: Path, *, mutex: str = MUTEX_NAME, program: Path | None = None,
+                    wait: float = JOIN_FOR) -> int:
+    """0 once nothing of an installed copy runs, so that it can be replaced or removed. Never stops a recording."""
+    import recording
+    import session_store as store
+    root = Path(root).resolve()
+    try:
+        if recording.Recorder(root).active():  # the runner goes on without the app
+            return SETUP_RECORDING
+    except OSError:  # it may be recording
+        return SETUP_RECORDING
+    deadline = time.monotonic() + wait
+    while not (handle := _claim(mutex)):
+        url = _running_page(root)
+        if url and _quit(url) == 409:  # a recording just started, or a report is being built
+            return SETUP_RECORDING
+        if time.monotonic() > deadline:
+            return SETUP_NOT_CLOSED
+        time.sleep(0.2)
+    _release(handle)
+    # the mutex is given up before the process has ended
+    while _runs_from(program or store.REPO / "python"):
+        if time.monotonic() > deadline:
+            return SETUP_NOT_CLOSED
+        time.sleep(0.2)
+    return 0
+
+
 def _message_box(text: str) -> None:
     ctypes.windll.user32.MessageBoxW(None, text, "Zoom Tracker", 0x10)  # 0x10: the error icon
 
@@ -137,4 +192,7 @@ def main(root: Path | None = None, *, mutex: str = MUTEX_NAME, make_checker=None
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--quit"]:
+        import session_store
+        raise SystemExit(close_for_setup(session_store.data_root()))
     raise SystemExit(main())

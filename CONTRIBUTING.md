@@ -13,7 +13,7 @@ This tool handles real people's names, attendance and chat. In code, tests, comm
 
 ## Set up
 
-You need Windows and Python 3.11+.
+You need Windows and Python 3.13.
 
 ```powershell
 git clone <repo-url>
@@ -24,6 +24,20 @@ python -m venv .venv
 ```
 
 The tests don't need a Zoom meeting.
+
+## Building the installer
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -PayloadOnly   # the files to install: build\payload
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1                # build\ZoomTrackerSetup.exe
+```
+
+- The build takes the program from the last commit (`git archive HEAD`), so commit first.
+- It downloads Python and the libraries and checks their SHA-256. The full build also needs
+  [Inno Setup](https://jrsoftware.org/isinfo.php) 6.
+- Releases are built only by GitHub Actions: pushing a `v1.2.3` tag makes a draft release.
+- To update Python, Inno Setup or a library, change `packaging/versions.json` or `packaging/requirements.lock`.
+- The payload test downloads too. Set `ZT_BUILD_DOWNLOADS` to a folder to keep the downloads between runs.
 
 ## Reporting a bug
 
