@@ -136,6 +136,7 @@ function apply(state, sessions) {
   if (state) {
     const before = ui.state && ui.state.active;
     const active = state.active;
+    if (before && !active) ui.errors = {};  // a row's "still recording" is over when that ends
     ui.state = state;
     if (active && active.state !== 'starting') {
       watch(active.id);
