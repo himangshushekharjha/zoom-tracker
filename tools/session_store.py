@@ -40,6 +40,7 @@ class Session:
     state: str = "recording"           # recording | finishing | done | failed
     runner_pid: int | None = None
     runner_created: float | None = None
+    until: str | None = None           # the stop time "HH:MM" the page was given
     legacy: bool = False               # an old date folder without session.json; never written to disk
 
 

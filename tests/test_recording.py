@@ -1,0 +1,400 @@
+"""recording.py: the page starts, stops and watches the real session.py. Its children are stand-ins: no Zoom,
+no network."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import psutil
+import pytest
+
+TOOLS = Path(__file__).resolve().parent.parent / "tools"
+sys.path.insert(0, str(TOOLS))
+import recording  # noqa: E402
+import session_store as store  # noqa: E402
+
+NOW = datetime(2026, 1, 7, 15, 0, tzinfo=timezone.utc)
+STOPPED = "Recording has stopped. Press Stop, then Start again."
+CLOSED = "Not recording: the Participants list is closed. Open it in Zoom."
+UNREADABLE = "Not recording: Zoom can't be read. Check that Zoom is open and not minimised."
+ROOMS_TIP = "Breakout rooms seem to be open. In Zoom, open Breakout Rooms and expand every room."
+
+WAIT = """
+import json, sys, time
+from datetime import datetime, timezone
+from pathlib import Path
+
+def arg(name):
+    return sys.argv[sys.argv.index(name) + 1]
+
+def wait_for_stop():
+    deadline = time.monotonic() + 60
+    while not Path(arg("--stop-file")).exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+"""
+RECORD_RAW = """
+with open(Path(arg("--session-dir")) / "panel.jsonl", "a", encoding="utf-8") as f:
+    f.write(json.dumps({"ts": datetime.now(timezone.utc).isoformat(), "status": "ok", "items": ["Ann Demo"],
+                        "expected": 1}) + "\\n")
+wait_for_stop()
+"""
+RECORD_CHAT = """
+wait_for_stop()
+"""
+# final_rc: its exit code; hold: the final report waits while this file exists
+DASHBOARD = """
+if "--final" not in sys.argv:
+    wait_for_stop()
+    raise SystemExit
+data = Path(arg("--raw")).parent
+with open(data / "finals.jsonl", "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+deadline = time.monotonic() + 60
+while (data / "hold").exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+raise SystemExit(int((data / "final_rc").read_text()) if (data / "final_rc").exists() else 0)
+"""
+
+
+@pytest.fixture
+def tools(tmp_path):
+    """The real runner beside stand-in children."""
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    for name in ("session", "session_store", "timeutil"):
+        shutil.copy(TOOLS / f"{name}.py", folder)
+    for name, body in (("record_raw", RECORD_RAW), ("record_chat", RECORD_CHAT), ("live_dashboard", DASHBOARD)):
+        (folder / f"{name}.py").write_text(WAIT + textwrap.dedent(body), encoding="utf-8")
+    return folder
+
+
+@pytest.fixture
+def data(tmp_path):
+    root = tmp_path / "data"
+    root.mkdir()
+    return root
+
+
+@pytest.fixture
+def recorders(tools, data):
+    made = []
+
+    def make(runner=None):
+        made.append(recording.Recorder(data, runner=runner or tools / "session.py"))
+        return made[-1]
+
+    yield make
+    (data / "hold").unlink(missing_ok=True)
+    for s in store.list_sessions(data):  # only runners these tests started ("alive" ones borrow this process)
+        if s.runner_pid != os.getpid() and store.runner_alive(s):
+            try:
+                psutil.Process(s.runner_pid).kill()
+            except psutil.NoSuchProcess:
+                pass
+    for rec in made:
+        for proc in rec._procs:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+def wait_until(condition, seconds=30):
+    end = time.monotonic() + seconds
+    while not (found := condition()):
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.05)
+    return found
+
+
+def state(data, sid):
+    return store.load(data, sid).state
+
+
+def finals(data):
+    path = data / "finals.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def make_session(data, *, age=timedelta(hours=1), state="recording", runner="dead", seminar="Demo Seminar"):
+    """A session.json as a runner would have left it. "alive" borrows this test process."""
+    s = store.create(data, seminar, datetime.now().astimezone() - age)
+    s.state = state
+    if runner:
+        me = psutil.Process()
+        s.runner_pid = me.pid
+        s.runner_created = me.create_time() - (0 if runner == "alive" else 1000)
+    store.save(data, s)
+    return s
+
+
+def jl(path, records):
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+
+def read_at(ago, status="ok", count=1, now=NOW):
+    return {"ts": (now - timedelta(seconds=ago)).isoformat(), "status": status,
+            "items": [f"Person {i}" for i in range(count)], "expected": count}
+
+
+# ---- starting and stopping (real processes) ---------------------------------------------------------
+
+def test_double_start_gives_one_recording(data, recorders):
+    rec = recorders()
+    got = []
+
+    def start():
+        try:
+            got.append(rec.start("Demo Seminar", None))
+        except recording.Busy as e:
+            got.append(e)
+
+    threads = [threading.Thread(target=start) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert sorted(type(x).__name__ for x in got) == ["Busy", "Session"]
+    assert len(store.list_sessions(data)) == 1
+
+
+def test_stop_finishes_and_builds(data, recorders):
+    rec = recorders()
+    until = f"{datetime.now() + timedelta(hours=2):%H:%M}"
+    s = rec.start("Demo Seminar", until)
+    assert s.runner_pid and rec.active().id == s.id and rec.interrupted() == []
+    assert s.utc_offset_min == datetime.now().astimezone().utcoffset() // timedelta(minutes=1)
+    wait_until(lambda: rec.status(s.id, datetime.now(timezone.utc))["last_good"])
+    status = rec.status(s.id, datetime.now(timezone.utc))
+    assert set(status) == {"id", "seminar", "state", "elapsed_s", "here_now", "joined", "not_joined", "last_good",
+                           "alert", "tip", "until"}
+    assert (status["id"], status["seminar"], status["state"], status["until"]) == (
+        s.id, "Demo Seminar", "recording", until)
+    assert status["here_now"] is None and status["joined"] is None and status["alert"] is None
+    with pytest.raises(recording.Busy):
+        rec.finish(s.id)                                   # it is still recording
+    rec.stop(s.id)
+    assert (store.raw_dir(data, s.id) / "STOP").exists()
+    wait_until(lambda: state(data, s.id) == "done")
+    argv = finals(data)[0]
+    assert argv[argv.index("--session") + 1] == s.id and "--no-email" in argv
+    assert rec.active() is None and rec.interrupted() == []
+    assert rec.status(s.id, datetime.now(timezone.utc))["until"] == until
+
+
+def test_new_recorder_finds_a_running_session(tools, data, recorders):
+    """The server closes: its own process ends, the recording goes on, the next server finds it."""
+    code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import recording; "
+            "print(recording.Recorder(Path(sys.argv[2]), runner=Path(sys.argv[3])).start('Demo Seminar', None).id)")
+    server = subprocess.run([sys.executable, "-c", code, str(TOOLS), str(data), str(tools / "session.py")],
+                            capture_output=True, text=True, timeout=30)
+    assert server.returncode == 0, server.stderr
+    sid = server.stdout.strip()
+    rec = recorders()
+    time.sleep(1.0)
+    assert rec.active().id == sid and rec.interrupted() == []
+    with pytest.raises(recording.Busy):
+        rec.start("Other Seminar", None)
+    rec.stop(sid)
+    wait_until(lambda: state(data, sid) == "done")
+
+
+def test_killed_runner_is_interrupted_and_can_be_finished(data, recorders):
+    rec = recorders()
+    s = rec.start("Demo Seminar", None)
+    wait_until(lambda: rec.status(s.id, datetime.now(timezone.utc))["last_good"])
+    runner = psutil.Process(s.runner_pid)
+    runner.kill()
+    runner.wait(timeout=10)
+    assert rec.active() is None and [x.id for x in rec.interrupted()] == [s.id]
+    assert rec.status(s.id, datetime.now(timezone.utc))["alert"] == STOPPED   # at once, not after 120 s
+
+    (data / "final_rc").write_text("1")
+    rec.finish(s.id)
+    wait_until(lambda: state(data, s.id) == "failed")
+    (data / "final_rc").unlink()
+
+    (data / "hold").touch()
+    rec.finish(s.id)                                       # a failed one can be tried again
+    building = rec.status(s.id, datetime.now(timezone.utc))
+    assert (building["state"], building["alert"]) == ("finishing", None)
+    assert rec.interrupted() == []
+    with pytest.raises(recording.Busy):
+        rec.finish(s.id)
+    (data / "hold").unlink()
+    wait_until(lambda: state(data, s.id) == "done" and rec.status(s.id, NOW)["state"] == "done")
+    assert rec.interrupted() == [] and store.load(data, s.id).ended
+    argv = finals(data)[-1]
+    assert "--no-email" in argv and argv[argv.index("--seminar") + 1] == "Demo Seminar"
+
+
+def test_an_interrupted_session_is_finished_without_being_marked_first(data, recorders):
+    rec = recorders()
+    s = make_session(data)
+    jl(store.raw_dir(data, s.id) / "panel.jsonl", [read_at(30)])
+    assert [x.id for x in rec.interrupted()] == [s.id]
+    rec.finish(s.id)
+    wait_until(lambda: state(data, s.id) == "done")
+    assert rec.interrupted() == []
+    assert store.load(data, s.id).ended == read_at(30)["ts"]
+
+
+def test_finish_needs_a_seminar_name(data, recorders):
+    (data / "raw" / "2026-01-07").mkdir(parents=True)     # an old recording with no name
+    rec = recorders()
+    with pytest.raises(ValueError):
+        rec.finish("2026-01-07")
+    with pytest.raises(ValueError):
+        rec.finish("2026-01-07-1500-none")
+    rec.finish("2026-01-07", "Demo Seminar")
+    wait_until(lambda: finals(data))
+    assert finals(data)[0][-1] == "Demo Seminar"
+
+
+@pytest.mark.parametrize("body,said", [("print('no Zoom here')\nraise SystemExit(1)", "no Zoom here"),
+                                       ("raise SystemExit(0)", "did not start")])
+def test_runner_that_dies_at_once_is_reported(tmp_path, data, recorders, body, said):
+    (tmp_path / "runner.py").write_text(body, encoding="utf-8")
+    rec = recorders(tmp_path / "runner.py")
+    with pytest.raises(RuntimeError, match=said):
+        rec.start("Demo Seminar", None)
+    assert [s.state for s in store.list_sessions(data)] == ["failed"]
+    assert rec.active() is None and rec.interrupted() == []
+
+
+def test_a_runner_that_hangs_is_ended_and_marked_failed(tmp_path, data, recorders, monkeypatch):
+    (tmp_path / "runner.py").write_text(
+        "import os, time\nfrom pathlib import Path\nPath('pid').write_text(str(os.getpid()))\ntime.sleep(60)\n",
+        encoding="utf-8")
+    monkeypatch.setattr(recording, "START_TIMEOUT", 2.0)
+    with pytest.raises(RuntimeError):
+        recorders(tmp_path / "runner.py").start("Demo Seminar", None)
+    pid = int((data / "pid").read_text())                  # it ran in the data folder
+    wait_until(lambda: not psutil.pid_exists(pid), 10)     # it can't start recording later
+    assert [s.state for s in store.list_sessions(data)] == ["failed"]
+
+
+@pytest.mark.parametrize("seminar,until", [(" ", None), ("Demo Seminar", "25:00"), ("Demo Seminar", "soon")])
+def test_bad_start_makes_no_session(data, recorders, seminar, until):
+    with pytest.raises(ValueError):
+        recorders().start(seminar, until)
+    assert store.list_sessions(data) == []
+
+
+@pytest.mark.parametrize("state,runner,age", [("done", "alive", timedelta(hours=1)),       # holding a share link
+                                              ("recording", None, timedelta(seconds=5))])  # starting
+def test_start_is_busy_while_another_runner_is_alive(data, recorders, state, runner, age):
+    make_session(data, state=state, runner=runner, age=age)
+    with pytest.raises(recording.Busy):
+        recorders().start("Other Seminar", None)
+    assert len(store.list_sessions(data)) == 1
+
+
+def test_a_session_that_is_starting_is_active_not_interrupted(data, recorders):
+    s = make_session(data, runner=None, age=timedelta(seconds=5))
+    rec = recorders()
+    assert rec.active().id == s.id and rec.interrupted() == []
+    assert rec.status(s.id, datetime.now(timezone.utc))["alert"] is None
+
+
+def test_an_unreadable_session_is_not_taken_as_idle(data, recorders, monkeypatch):
+    s = make_session(data, runner="alive")
+    real = Path.read_text
+
+    def locked(self, *a, **kw):
+        if self.name == "session.json" and self.parent.name == s.id:
+            raise PermissionError("locked")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    rec = recorders()
+    for call in (rec.active, rec.interrupted):
+        with pytest.raises(OSError):
+            call()
+    with pytest.raises(recording.Busy):
+        rec.start("Other Seminar", None)
+
+
+# ---- what the page shows ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("age,alert", [(119, False), (121, True)])
+def test_alert_after_two_minutes(tmp_path, age, alert):
+    jl(tmp_path / "panel.jsonl", [read_at(age), read_at(1, "no_list")])
+    got = recording.health(tmp_path, NOW - timedelta(hours=1), NOW)
+    assert got["last_good"] == read_at(age)["ts"]
+    assert got["alert"] == (CLOSED if alert else None)
+
+
+@pytest.mark.parametrize("records,alert", [
+    ([read_at(300), read_at(5, "panel_collapsed")], CLOSED),
+    ([read_at(300), read_at(5, "error")], UNREADABLE),
+    ([read_at(300), read_at(5, "something new")], UNREADABLE),
+    ([read_at(300)], STOPPED),                              # the recorder writes nothing any more
+    ([], STOPPED),
+])
+def test_alert_says_what_is_wrong(tmp_path, records, alert):
+    jl(tmp_path / "panel.jsonl", records)
+    assert recording.health(tmp_path, NOW - timedelta(hours=1), NOW)["alert"] == alert
+
+
+def test_the_two_minutes_count_from_the_start_too(tmp_path):
+    assert recording.health(tmp_path, NOW - timedelta(seconds=119), NOW)["alert"] is None
+    assert recording.health(tmp_path, NOW - timedelta(seconds=121), NOW)["alert"] == STOPPED
+
+
+def test_truncated_last_line_is_ignored(tmp_path):
+    path = tmp_path / "panel.jsonl"
+    jl(path, [read_at(20)])
+    whole = json.dumps(read_at(10)) + "\n"
+    with path.open("a", encoding="utf-8") as f:
+        f.write("not json\n[1]\n" + whole[:30])
+    started = NOW - timedelta(hours=1)
+    assert recording.health(tmp_path, started, NOW)["last_good"] == read_at(20)["ts"]
+    with path.open("a", encoding="utf-8") as f:
+        f.write(whole[30:])                                  # the rest of the line arrives
+    assert recording.health(tmp_path, started, NOW)["last_good"] == read_at(10)["ts"]
+    jl(path, [read_at(40)])                                  # a file that got shorter is read again
+    assert recording.health(tmp_path, started, NOW)["last_good"] == read_at(40)["ts"]
+
+
+@pytest.mark.parametrize("latest,rooms,tip", [
+    (19, None, ROOMS_TIP),
+    (19, [{"ts": read_at(121)["ts"], "status": "ok"}], ROOMS_TIP),
+    (19, [{"ts": read_at(5)["ts"], "status": "window_closed"}], ROOMS_TIP),
+    (19, [{"ts": read_at(5)["ts"], "status": "ok"}], None),
+    (20, None, None),                                        # half is not under half
+])
+def test_breakout_tip(tmp_path, latest, rooms, tip):
+    jl(tmp_path / "panel.jsonl", [read_at(60, count=40), read_at(5, count=latest)])
+    if rooms is not None:
+        jl(tmp_path / "rooms.jsonl", rooms)
+    assert recording.health(tmp_path, NOW - timedelta(hours=1), NOW)["tip"] == tip
+
+
+def test_counts_come_from_live_json_and_the_class_list(data, recorders, monkeypatch):
+    s = make_session(data, runner="alive")
+    rec = recorders()
+
+    def counts():
+        got = rec.status(s.id, datetime.now(timezone.utc))
+        return got["here_now"], got["joined"], got["not_joined"]
+
+    live = store.raw_dir(data, s.id) / "live.json"
+    assert counts() == (None, None, None)
+    people = [{"name": n, "joined": j, "kind": "participant"}
+              for n, j in (("Asha Rao", True), ("Asha Rao iPad", True), ("Zed Demo", True), ("Bob Demo", False))]
+    live.write_text(json.dumps({"here_now": 3, "zoom_people": people}), encoding="utf-8")
+    assert counts() == (3, 3, None)                          # no class list
+    (data / "rosters").mkdir()
+    (data / "rosters" / "demo-seminar.csv").write_text(
+        "group,communicator,name,role,aliases,listed\n"
+        "1,Cara,Asha Rao,member,Asha Rao iPad,yes\n1,Cara,Bob Demo,member,,yes\n1,Cara,Cy Demo,member,,yes\n",
+        encoding="utf-8")
+    assert counts() == (3, 1, 2)                             # two devices are one person
+    matched, real = [], recording.rostermod.match
+    monkeypatch.setattr(recording.rostermod, "match", lambda ros, names: matched.extend(names) or real(ros, names))
+    assert counts() == (3, 1, 2) and matched == []           # asked every few seconds: each name matched once
