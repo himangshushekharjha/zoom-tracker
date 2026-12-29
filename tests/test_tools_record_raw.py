@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -106,3 +107,14 @@ def test_a_past_stop_time(tmp_path, monkeypatch, with_dir):
     else:
         assert rr.main() == 0
     assert reads == [1]
+
+
+def test_read_panel_without_scroll_leaves_the_list_alone(monkeypatch):
+    row = SimpleNamespace(ControlTypeName="ListItemControl", Name="Asha Demo, Computer audio muted")
+    lst = SimpleNamespace(Exists=lambda maxSearchSeconds: True, GetChildren=lambda: [row])
+    header = SimpleNamespace(Exists=lambda maxSearchSeconds: True, Name="Participants (30)")
+    win = SimpleNamespace(Name="Zoom Meeting", ListControl=lambda searchDepth: lst,
+                          TextControl=lambda searchDepth, RegexName: header)
+    monkeypatch.setattr(rr, "wheel_collect", lambda *a: pytest.fail("scrolled"))
+    panel = rr.read_panel([win], scroll=False)
+    assert panel["status"] == "panel_collapsed" and panel["scrolled"] is False and panel["items"] == [row.Name]

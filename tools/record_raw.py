@@ -47,7 +47,8 @@ def list_items(lst):
     return [c.Name or "" for c in lst.GetChildren() if c.ControlTypeName == "ListItemControl"]
 
 
-def read_panel(windows) -> dict:
+def read_panel(windows, scroll: bool = True) -> dict:
+    """The Participants list. scroll=False reads only the rows Zoom exposes and leaves the list where it is."""
     for win in windows:
         if "breakout" in (win.Name or "").lower():
             continue
@@ -63,7 +64,7 @@ def read_panel(windows) -> dict:
         m = re.search(r"Participants\s*\((\d+)\)", header_text) or re.search(r"Participants\s*\((\d+)\)", win.Name or "")
         expected = int(m.group(1)) if m else None
         scrolled, attempts = False, 1
-        if expected and len(set(items)) < expected:
+        if scroll and expected and len(set(items)) < expected:
             best = None
             for attempts in range(1, MAX_ATTEMPTS + 1):
                 got, scrolled = wheel_collect(win, lst, items, expected)
