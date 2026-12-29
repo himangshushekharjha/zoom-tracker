@@ -52,7 +52,7 @@ async function call(method, url, body, timeout) {
 
 const get = (url, timeout = 30000) => call('GET', url, undefined, timeout);
 
-// Start takes up to 20 s, so no time limit. "Busy saving" answers are asked again a few times.
+// Start and Stop can take up to a minute, so no time limit. "Busy saving" answers are asked again a few times.
 async function post(url, body) {
   for (let tries = 1; ; tries++) {
     try {

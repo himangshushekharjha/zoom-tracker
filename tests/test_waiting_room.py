@@ -153,6 +153,14 @@ def test_a_long_waiting_room_is_scrolled_past(monkeypatch, header):
     assert "Waiting room (12), Expanded, Tab to admit all" in got["items"]  # the raw rows are kept
     assert -lst.wheels[0] >= len(LONG)  # far enough up to reach the top
     assert lst.top == 0
+    assert got["attempts"] == 1  # one full read is enough, whatever the header counts
+
+
+def test_a_list_with_nobody_waiting_goes_to_the_top_once(monkeypatch):
+    lst = List(["Joined (40), Expanded"] + [row(f"Person {i:02}") for i in range(40)], 5)
+    got = rr.read_panel([window(monkeypatch, lst, 40)])
+    assert len(rr._unique(got["items"])) == 40 and got["attempts"] == 1
+    assert sum(n < 0 for n in lst.wheels) == 2  # to the top before reading, and back after
 
 
 def test_a_first_page_of_waiting_people_is_still_the_list(monkeypatch):

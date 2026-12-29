@@ -32,6 +32,11 @@ def in_meeting(item: str) -> bool:
     return not (_HEADING_RE.match(item) or _ADMIT_RE.search(item))
 
 
+def waiting(item: str) -> bool:
+    """Is this the row of somebody in the waiting room?"""
+    return bool(_ADMIT_RE.search(item))
+
+
 def meeting_rows(items):
     """(rows of people in the meeting, the number in the "Joined (N)" heading or None, is that section closed)."""
     joined, collapsed = None, False

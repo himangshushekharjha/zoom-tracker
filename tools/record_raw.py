@@ -26,7 +26,7 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rawnames import in_meeting, meeting_rows, parse_rooms, person  # noqa: E402
+from rawnames import in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
 from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
@@ -72,6 +72,8 @@ def read_panel(windows, scroll: bool = True) -> dict:
                 got, scrolled = wheel_collect(win, lst, items, expected)
                 if best is None or len(_unique(got)) > len(_unique(best)):
                     best = got
+                joined = meeting_rows(best)[1]  # now that the heading has been seen
+                expected = total if joined is None else joined
                 if classify_panel(expected, len(_unique(best)), len(_unique(best))) != "partial":
                     break
             items = best
@@ -146,13 +148,15 @@ def wheel_collect(win, lst, first_page, expected):
     step = max(1, len(first_page) // 2)
 
     def to_top():
+        prev = None
         for _ in range(20):
             post_wheel(win, lst, -(expected + 20))
             time.sleep(0.6)
             page = list_items(lst)
             # still among waiting people, their heading out of sight: a long waiting room, go further
-            if all(in_meeting(i) for i in page) or any(i.startswith("Waiting room (") for i in page):
+            if page == prev or not any(map(waiting, page)) or any(i.startswith("Waiting room (") for i in page):
                 break
+            prev = page
 
     try:
         to_top()
