@@ -1,7 +1,6 @@
 """Is Zoom ready to be recorded? Read-only: says what to fix, never touches Zoom."""
 from __future__ import annotations
 
-import contextlib
 import sys
 import threading
 from pathlib import Path
@@ -97,9 +96,7 @@ class Checker:
         return {"state": state, "message": MESSAGES[state]}
 
     def _run(self, stop: threading.Event) -> None:
-        # COM is only needed by the real reader.
-        com = auto.UIAutomationInitializerInThread() if self._read is read_zoom else contextlib.nullcontext()
-        with com:
+        with auto.UIAutomationInitializerInThread():
             while True:
                 self._wake.clear()  # before the check, so a stop() from here on still cuts the wait short
                 if stop.is_set():

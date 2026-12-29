@@ -88,8 +88,11 @@ def test_checker_survives_errors_and_pauses():
         check.pause(False)
         assert read.started.acquire(timeout=5)
     finally:
+        stopping = threading.Thread(target=check.stop, daemon=True)
+        stopping.start()
+        assert check._stop.wait(timeout=5)                   # stop first, so no further read can begin
         read.give((False, [], False, None))
-        check.stop()
+        stopping.join(timeout=5)
     assert not any(t.name == "zoom-check" and t.is_alive() for t in threading.enumerate())
 
 
