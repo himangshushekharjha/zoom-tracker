@@ -109,26 +109,28 @@ def health(session_dir: Path, started: datetime, now: datetime) -> dict:
 
 
 _lists: dict[Path, tuple] = {}  # class list -> (its mtime, the roster, {zoom name: name on it or None})
+_lists_lock = threading.Lock()
 
 
 def _on_list(path: Path, zoom_names) -> tuple[int, int] | None:
     """(people on the class list who are among `zoom_names`, people on it); None without a usable list.
-    Fuzzy matching takes about 50 ms a name and `status` is asked every few seconds, so each name is matched once;
-    a name's match does not depend on the other names."""
-    try:
-        changed = path.stat().st_mtime_ns
-        known = _lists.get(path)
-        if not known or known[0] != changed:
-            known = _lists[path] = (changed, rostermod.load_roster(path), {})
-    except (OSError, ValueError, csv.Error):
-        return None
-    _, listed, matches = known
-    if not listed:
-        return None
-    for name in zoom_names:
-        if name not in matches:
-            matches[name] = rostermod.match(listed, [name]).get(name)
-    return len({matches[n] for n in zoom_names} - {None}), len(listed.people)
+    Fuzzy matching takes about 50 ms a name and `status` is asked every few seconds, so each name is matched once
+    (a name's match does not depend on the other names), and requests that overlap wait for it."""
+    with _lists_lock:
+        try:
+            changed = path.stat().st_mtime_ns
+            known = _lists.get(path)
+            if not known or known[0] != changed:
+                known = _lists[path] = (changed, rostermod.load_roster(path), {})
+        except (OSError, ValueError, csv.Error):
+            return None
+        _, listed, matches = known
+        if not listed:
+            return None
+        for name in zoom_names:
+            if name not in matches:
+                matches[name] = rostermod.match(listed, [name]).get(name)
+        return len({matches[n] for n in zoom_names} - {None}), len(listed.people)
 
 
 def _counts(root: Path, s: Session) -> dict:

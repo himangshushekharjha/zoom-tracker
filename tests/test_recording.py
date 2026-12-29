@@ -398,3 +398,22 @@ def test_counts_come_from_live_json_and_the_class_list(data, recorders, monkeypa
     matched, real = [], recording.rostermod.match
     monkeypatch.setattr(recording.rostermod, "match", lambda ros, names: matched.extend(names) or real(ros, names))
     assert counts() == (3, 1, 2) and matched == []           # asked every few seconds: each name matched once
+
+
+def test_requests_that_overlap_match_each_name_once(tmp_path, monkeypatch):
+    path = tmp_path / "list.csv"
+    path.write_text("group,communicator,name,role,aliases,listed\n1,Cara,Asha Rao,member,,yes\n", encoding="utf-8")
+    matched, real = [], recording.rostermod.match
+
+    def slow(listed, names):
+        matched.extend(names)
+        time.sleep(0.2)
+        return real(listed, names)
+
+    monkeypatch.setattr(recording.rostermod, "match", slow)
+    threads = [threading.Thread(target=recording._on_list, args=(path, ["Asha Rao"])) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert matched == ["Asha Rao"]
