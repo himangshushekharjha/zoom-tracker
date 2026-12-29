@@ -328,8 +328,9 @@ def test_leaving_is_shown_when_only_short_reads_follow(tmp_path):
     assert events_of(export, LAST) == ["left between 19:20 and 19:21"]
     assert minutes(export, LAST) == 21
     live = {}
-    ld.build(raw, T0, export=live, seminar="Demo", tz=IST)
+    now_page = ld.build(raw, T0, export=live, seminar="Demo", tz=IST)
     assert live["here_now"] == 40  # Zoom's own count
+    assert f"100% \u2014 Left between 19:20 and 19:21 {LAST} " in shown(now_page).split(f"{LAST} 19:00", 1)[1]
 
 
 def test_a_full_read_settles_it_at_once(tmp_path):
@@ -367,7 +368,7 @@ def test_a_row_without_a_name_is_nobody(tmp_path):
 
 
 def test_scrolling_keeps_two_people_with_one_name(monkeypatch):
-    rows = ["Ann", "Asha, Video on", "Asha, Video off", "Bob", "Cy", "Dev", "Eve", "Fay"]
+    rows = ["Ann", "Bob", "Cy", "Asha, Video on", "Asha, Video off", "Dev", "Eve", "Fay"]  # the pair straddles a screen
     top = [0]
 
     def scroll(win, lst, notches):

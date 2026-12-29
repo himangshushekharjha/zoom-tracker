@@ -68,7 +68,7 @@ One message at a time, the most serious first. It goes away by itself once solve
 | The recording process is gone | Recording has stopped. Press Stop, then Start again. |
 | The list recorder gave up after its restarts | Names stopped being recorded at 19:40. Press Stop, then Start again. |
 | No complete list for 2 minutes, and the last two readings failed | why: the meeting seems to have ended, Zoom is minimised, the list is closed or hides people, or far fewer rows can be read than Zoom counts (under 80 %, and at least 4 short) |
-| No complete list for 2 minutes, but only one reading failed | Zoom is slow to read. Still trying. (A chat or rooms message is shown instead.) |
+| No complete list for 2 minutes, but only one reading failed | Zoom is slow to read. Still trying. (A chat or rooms message is shown instead; if the chat recorder gave up, both are said.) |
 | A breakout room isn't expanded | Some breakout rooms are closed up. In the Breakout Rooms window, click the arrow next to each room. |
 | Chat closed for 5 minutes | Chat is not being recorded. Open Chat in Zoom. |
 | The numbers on the page are over 3 minutes old | Numbers are from 19:04. Recording goes on. |
