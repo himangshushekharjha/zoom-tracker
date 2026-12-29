@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import csv
 import difflib
+import io
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+
+from class_list import _decode  # UTF-8, or what Excel saves as "CSV": one rule for both readers
 
 MIN_SCORE = 0.85
 STAFF_LABEL = "Hosts & staff"
@@ -61,7 +64,7 @@ def load_roster(path) -> Roster | None:
     if not p.is_file():
         return None
     people, entries = {}, []
-    with p.open(encoding="utf-8-sig", newline="") as f:
+    with io.StringIO(_decode(p.read_bytes()), newline="") as f:
         for r in csv.DictReader(f):
             name = (r.get("name") or "").strip()
             if not name:

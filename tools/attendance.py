@@ -20,7 +20,7 @@ import roster as rostermod
 import session_store as store
 
 ACTIONS = ("person", "guest", "skip", "undo")
-_TEAM = ("host", "leader", "assistant")  # "communicator" only ever comes from a class list
+_TEAM = ("host", "leader", "assistant")
 _LEADING = re.compile(r"^(?:(?![(\[{])[\W\d_])+")  # symbols and numbers in front of a name
 _LOCK = threading.Lock()  # one read-change-write at a time
 
@@ -48,6 +48,15 @@ def _key(name: str) -> str:
     part = rostermod.guest_part(name)
     part = rostermod.plain(name) if part is None else part
     return " ".join(_LEADING.sub("", part).split()).casefold() or name.casefold()
+
+
+def _zoom_kind(p: dict) -> str | None:
+    """The role Zoom itself shows. A live.json without "zoom_kind" has only "kind", which may have come from a
+    class-list match that no longer holds: believe it only if the name starts with a symbol."""
+    if "zoom_kind" in p:
+        return p["zoom_kind"]
+    first = p["name"].lstrip()[:1]
+    return p.get("kind") if first and not first.isalnum() else None
 
 
 def _by_name(names) -> list:
@@ -118,7 +127,7 @@ def summarise(zoom_people: list[dict], roster: rostermod.Roster | None, choices:
         elif key in under:
             spellings = guests.setdefault(_root(under, key), {})
             spellings[key] = name
-        elif p.get("kind") in _TEAM:
+        elif _zoom_kind(p) in _TEAM:
             team.add(_shown(name))
         elif not roster and not rostermod.is_guest_name(name):
             attended[key] = _shown(name)
@@ -162,7 +171,7 @@ def whatsapp_text(a: Attendance, seminar: str, day: str) -> str:
 
 # ---- the saved choices ---------------------------------------------------------------------------------
 
-def _path(root: Path, seminar: str) -> Path:
+def choices_path(root: Path, seminar: str) -> Path:
     return Path(root) / "rosters" / f"{store.seminar_slug(seminar)}.choices.json"
 
 
@@ -172,7 +181,7 @@ def _empty() -> dict:
 
 def read_choices(root: Path, seminar: str) -> dict:
     """Damaged if the file's content is wrong, OSError if it can't be read: neither is "no choices"."""
-    path = _path(root, seminar)
+    path = choices_path(root, seminar)
     try:
         text = store._retry(lambda: path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -222,7 +231,7 @@ def choose(root: Path, seminar: str, name: str, action: str, person: str | None 
         try:
             choices = read_choices(root, seminar)
         except Damaged:
-            _set_aside(_path(root, seminar))
+            _set_aside(choices_path(root, seminar))
             choices = _empty()
         added = None
         if action == "skip":
@@ -254,7 +263,7 @@ def choose(root: Path, seminar: str, name: str, action: str, person: str | None 
             _forget(root, seminar, choices, name)
             choices["guest"][name] = target
         try:
-            path = _path(root, seminar)
+            path = choices_path(root, seminar)
             path.parent.mkdir(parents=True, exist_ok=True)
             store.write_json(path, choices)
         except OSError:

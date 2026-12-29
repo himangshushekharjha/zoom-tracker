@@ -2116,6 +2116,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
             export["listed"] = {"joined": sum(1 for n, _, joined, _ in roster_people(gm)
                                               if joined and n in roster.people), "total": len(roster.people)}
         export["zoom_people"] = [{"name": z, "joined": s["present"] > 0 or s["speak"] > 0, "kind": kinds[z],
+                                  # "kind" may come from the class list; this is what Zoom itself shows
+                                  "zoom_kind": symbol_kind(z, s["sym"], roles=roles),
                                   "last": s["last"].isoformat() if s["last"] else None} for z, s in order]
         export["people_header"] = ["name", "devices", "first_seen", "last_seen", "present_min", "camera_min",
                                    "camera_pct", "unmuted_min", "talk_min", "turns", "talk_share_pct", "raises",

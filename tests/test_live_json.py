@@ -86,7 +86,7 @@ def test_live_loop_keeps_the_last_class_list_when_it_cannot_be_read(data, monkey
     panel = data / "raw" / DATE / "panel.jsonl"
 
     def between():  # a half-saved class list, and a newcomer that shows the page still refreshes
-        roster.write_bytes(HEAD.encode() + b"1,Ann,\xff\xfe\n")
+        roster.write_bytes(HEAD.encode() + b"1,Ann,\x81\x00\n")  # neither UTF-8 nor cp1252
         with panel.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"ts": (T0 + timedelta(seconds=180)).isoformat(), "status": "ok",
                                 "items": ["Ann, Video on", "Zed, Video on"], "expected": 2}) + "\n")
@@ -149,3 +149,16 @@ def test_live_json_says_when_each_name_was_last_seen(data):
     assert run(data) == 0
     seen = {p["name"]: datetime.fromisoformat(p["last"]) for p in read(data / "raw" / DATE)["zoom_people"]}
     assert seen["Bob"] < seen["Ann"]
+
+
+def test_zoom_kind_says_what_zoom_shows_whatever_the_class_list_says(data):
+    (data / "roster.csv").write_text(HEAD + "1,Cara,Ann,staff,,yes\n", encoding="utf-8")
+    assert run(data) == 0
+    seen = {p["name"]: (p["kind"], p["zoom_kind"]) for p in read(data / "raw" / DATE)["zoom_people"]}
+    assert seen["Ann"] == ("host", "participant")
+
+
+def test_a_final_report_reads_an_ansi_class_list(data):
+    (data / "roster.csv").write_bytes((HEAD + "1,Cara,Ann,member,José,yes\n").encode("cp1252"))
+    assert run(data, "--final", "--no-email") == 0
+    assert read(data / "reports" / DATE)["listed"] == {"joined": 1, "total": 1}

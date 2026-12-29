@@ -386,3 +386,64 @@ def test_nobody_is_in_two_lists(tmp_path):
     assert a.skipped == ["Asha Rao"] and "Asha Rao" not in a.not_joined + a.attended
     a = now(tmp_path, people("AR phone", "Asha Rao"))  # the other device counts
     assert a.attended == ["Asha Rao"] and a.skipped == [] and "Asha Rao" not in a.not_joined
+
+
+# ---- the team is known by symbol, not by what the class list once said ----------------------------------
+
+@pytest.mark.parametrize("old_file", [False, True])
+def test_undo_after_a_rebuild_leaves_a_staff_alias_unsorted(tmp_path, old_file):
+    """The rebuilt live.json says "host" for an alias of a staff member; without the choice it is just unknown."""
+    save_list(tmp_path, "Asha Rao", role="staff")
+    choose(tmp_path, SEMINAR, "AR phone", "person", "Asha Rao")
+    zoom = people("AR phone", kind="host", **({} if old_file else {"zoom_kind": "participant"}))
+    assert now(tmp_path, zoom).attended == ["Asha Rao"]
+    choose(tmp_path, SEMINAR, "AR phone", "undo")
+    a = now(tmp_path, zoom)
+    assert a.team == [] and [u["name"] for u in a.unknown] == ["AR phone"]
+
+
+def test_team_follows_zoom_kind_when_live_json_has_it():
+    zoom = (people("Zed Host", kind="participant", zoom_kind="host") +  # marked host by Zoom, no symbol
+            people("% Yan", kind="host"))                                # an older file: the symbol says so
+    a = summarise(zoom, None, {"guest": {}, "person": {}, "skip": []})
+    assert a.team == ["Yan", "Zed Host"] and a.attended == []
+
+
+# ---- a class list saved by Excel ----------------------------------------------------------------------
+
+def ansi_list(root):
+    (root / "rosters").mkdir(parents=True, exist_ok=True)
+    (root / "rosters" / "demo-seminar.csv").write_bytes(
+        "group,communicator,name,role,aliases,listed\r\n,,José Demo,member,,yes\r\n".encode("cp1252"))
+
+
+def test_a_class_list_saved_as_ansi_loads(tmp_path):
+    ansi_list(tmp_path)
+    assert list(roster(tmp_path).people) == ["José Demo"]
+
+
+def test_the_page_reads_a_class_list_saved_as_ansi(app):
+    sid = finished(app)
+    ansi_list(app.root)
+    live(app, sid, store.report_dir, people("José Demo"))
+    assert attendance_of(app, sid)["attended"] == ["José Demo"]
+
+
+# ---- asked every few seconds --------------------------------------------------------------------------
+
+def test_the_answer_is_kept_until_a_file_changes(app, monkeypatch):
+    sid = finished(app)
+    live(app, sid, store.report_dir, people("Ann Demo"))
+    looks = []
+    real = attendance.summarise
+    monkeypatch.setattr(attendance, "summarise", lambda *a: looks.append(1) or real(*a))
+    first = attendance_of(app, sid)
+    assert attendance_of(app, sid) == first and len(looks) == 1
+    live(app, sid, store.report_dir, people("Ann Demo", "Ben Demo"))
+    assert attendance_of(app, sid)["attended"] == ["Ann Demo", "Ben Demo"]
+    save_list(app.root, "Ann Demo")  # the class list appears
+    assert [u["name"] for u in attendance_of(app, sid)["unknown"]] == ["Ben Demo"]
+    choose(app.root, SEMINAR, "Ben Demo", "guest")  # the choices appear
+    assert attendance_of(app, sid)["guests"] == ["Ben Demo"]
+    file_of(app.root).unlink()
+    assert attendance_of(app, sid)["guests"] == [] and len(looks) == 5

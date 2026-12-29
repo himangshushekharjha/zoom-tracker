@@ -258,11 +258,32 @@ def post_class_list(app, query, body):
 
 # ---- attendance ---------------------------------------------------------------------------------------
 
+def _stamp(path: Path):
+    """What changes when the file does; None without one."""
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return info.st_mtime_ns, info.st_size
+
+
 def get_attendance(app, query, body):
     s = _session(app, _id({"id": query.get("id", [""])[0]}))
     state = "finishing" if app.recorder.building(s.id) else s.state
     try:
         path = recording.live_json(app.root, s.id, state)
+        files = [path]
+        if s.seminar.strip():
+            files += [app.root / "rosters" / f"{store.seminar_slug(s.seminar)}.csv",
+                      attendance.choices_path(app.root, s.seminar)]
+        # looked at before reading: a change made meanwhile is seen next time
+        key = (str(path), s.seminar, *map(_stamp, files))
+    except OSError:
+        raise Refused(503, TRY_AGAIN, retry=True) from None
+    kept = app.attendance.get(s.id)  # the page asks every few seconds, and a big seminar takes a while
+    if kept and kept[0] == key:
+        return {**kept[1], "state": state}
+    try:
         zoom = json.loads(store._retry(lambda: path.read_text(encoding="utf-8")))["zoom_people"]
         if not isinstance(zoom, list):
             raise ValueError("not a list")
@@ -282,10 +303,12 @@ def get_attendance(app, query, body):
         raise Refused(503, TRY_AGAIN, retry=True) from None
     found = attendance.summarise(zoom, roster, choices)
     local = datetime.fromisoformat(s.started).astimezone(zone(s.utc_offset_min))
-    return {"available": True, "state": state, **asdict(found), "warning": warning,
+    answer = {"available": True, **asdict(found), "warning": warning,
             "roster": sorted(roster.people, key=str.casefold) if roster else [],
             "choices": attendance.applied(choices, zoom, roster),
             "text": attendance.whatsapp_text(found, s.seminar or "Seminar", f"{local.day} {local:%b %Y}")}
+    app.attendance[s.id] = key, answer
+    return {**answer, "state": state}
 
 
 def post_choice(app, query, body):
@@ -580,6 +603,7 @@ class App(ThreadingHTTPServer):
         self.lock = threading.RLock()  # start, delete, quit and the Zoom check's pause, one at a time
         self.last_request = time.monotonic()
         self._paused = None
+        self.attendance = {}  # session id -> (the files it came from, the last answer)
         self._closed = threading.Event()
         super().__init__(("127.0.0.1", 0), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
