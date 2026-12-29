@@ -137,7 +137,10 @@ function apply(state, sessions) {
     const before = ui.state && ui.state.active;
     const active = state.active;
     ui.state = state;
-    if (active && active.state !== 'starting') watch(active.id);
+    if (active && active.state !== 'starting') {
+      watch(active.id);
+      ui.startError = '';  // something records: an old reason why it didn't is over
+    }
     if (before && before.state === 'starting' && !active && !ui.starting && !ui.startError) {  // started elsewhere
       ui.startError = "The recording didn't start. Press Start recording to try again.";
     }
@@ -680,7 +683,9 @@ function renderStart(mode) {
   const until = stopTime();
   text($('until-hint'), until.hint);
   const ready = ui.state.zoom.state === 'ready';
-  text($('start'), starting ? 'Starting…' : ready ? 'Start recording' : 'Start anyway');
+  // the messages say "Press Start recording", so the button does too while one is showing
+  const plain = ready || ui.state.stopped || ui.startError;
+  text($('start'), starting ? 'Starting…' : plain ? 'Start recording' : 'Start anyway');
   $('start').disabled = starting || !name;
   let hint = '';
   if (starting) hint = 'This can take up to 20 seconds.';
