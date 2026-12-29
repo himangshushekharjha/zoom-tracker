@@ -254,8 +254,22 @@ def test_new_group_column_takes_the_rest_from_the_matching_old_row(tmp_path):
     load(tmp_path, "name,group\nRohan Dev Mehra,6\nKeshava,4", is_csv=True)
     assert [tuple(r.values()) for r in read(tmp_path, SEM)] == [
         ("6", "Rohan", "Rohan Dev Mehra", "communicator", "Rohan D", "yes"),
-        ("4", "Keshava", "Keshava", "communicator", "Keshavaa varman|KESHAVAAVARMAN S U", "yes"),
+        ("4", "", "Keshava", "communicator", "Keshavaa varman|KESHAVAAVARMAN S U", "yes"),
     ]
+
+
+@pytest.mark.parametrize("group,communicator", [
+    ("2", "Rohan"),     # moved to a group with one communicator
+    ("9", ""),          # moved to a group the old list doesn't have
+    ("1", ""),          # moved to a group with two communicators
+    ("", ""),           # moved out of every group
+    ("3", "Sundaram"),  # not moved
+])
+def test_a_moved_person_does_not_keep_the_old_communicator(tmp_path, group, communicator):
+    put(tmp_path, ROSTER + "1,Meera,Ravi Kumar,member,,yes\n")
+    load(tmp_path, f"name,group\nSarala Raghavan,{group}", is_csv=True)
+    row = read(tmp_path, SEM)[0]
+    assert (row["group"], row["communicator"], row["aliases"]) == (group, communicator, "Raghavan, Sarala")
 
 
 def test_replacing_keeps_a_backup(tmp_path, monkeypatch):
@@ -389,3 +403,31 @@ def test_a_saved_list_with_odd_quotes_can_still_be_read_and_replaced(tmp_path):
                                   "Asha Rao (98765) - 43210"])
 def test_private_details_leave_the_whole_name(line):
     assert names(parse_text(line)) == ["Asha Rao"]
+
+
+@pytest.mark.parametrize("data", [b",name\n0,Asha Rao\n", b"name,\nAsha Rao,paid\n", b"name\tpaid?\nAsha Rao\tyes\n",
+                                  b"name\t\nAsha Rao\tpaid\n"])
+def test_unheaded_columns_are_not_part_of_the_name(data):
+    assert names(parse_file("list.csv", data)) == ["Asha Rao"]
+
+
+def test_an_unheaded_excel_column_is_not_part_of_the_name():
+    cell = '<c r="{}" t="str"><v>{}</v></c>'
+    data = xlsx_with("<row>" + cell.format("A1", "Name") + "</row><row>" + cell.format("A2", "Asha Rao")
+                     + cell.format("B2", "paid") + "</row>")
+    assert names(parse_file("list.xlsx", data)) == ["Asha Rao"]
+
+
+@pytest.mark.parametrize("typed,saved", [("Asha Rao@Pune", "Asha Rao Pune"), ("Ravi@Home", "Ravi Home")])
+def test_an_at_sign_without_a_dotted_domain_is_not_an_email(tmp_path, typed, saved):
+    assert names(parse_text(typed)) == [saved]
+    put(tmp_path)
+    add_alias(tmp_path, SEM, "Keshava", typed)
+    assert R.load_roster(list_path(tmp_path)).people["Keshava"].aliases[-1] == saved
+    assert R.match_detail(R.load_roster(list_path(tmp_path)), [typed])[typed] == ("Keshava", 1.0, "alias")
+
+
+@pytest.mark.parametrize("email", ["asha@example.com", "a.rao+zoom@mail.example.co.in", "<asha@example.com>",
+                                   "asha@example.com."])
+def test_emails_with_a_dotted_domain_are_removed(email):
+    assert names(parse_text(f"Asha Rao {email}")) == ["Asha Rao"]

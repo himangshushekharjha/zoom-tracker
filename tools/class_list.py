@@ -35,7 +35,8 @@ _MAX_CELL = 2000  # a spreadsheet cell; an aliases cell holds several values
 _HEADERS = {"name": "name", "full name": "name", "participant": "name", "first name": "first",
             "last name": "last", "surname": "last", "group": "group", "communicator": "communicator",
             "role": "role", "aliases": "aliases", "listed": "listed"}
-_EMAIL_RE = re.compile(r"""<?[^\s<>()\[\],;:"|/]+[@＠][^\s<>()\[\],;:"|/]+>?""")
+# an email needs a dotted domain: "Asha@Pune" is a Zoom name
+_EMAIL_RE = re.compile(r"""<?[^\s<>()\[\],;:"|/]+[@＠][^\s<>()\[\],;:"|/@＠.]+(?:\.[^\s<>()\[\],;:"|/@＠.]+)+\.?>?""")
 _PHONE_RE = re.compile(r"\+?\(?\d(?:[\W_]{0,4}\d){7,}\)?")  # 8 or more digits with any punctuation between
 _EMPTY_BRACKETS_RE = re.compile(r"\([\s+\-]*\)|\[\s*\]|\{\s*\}|<\s*>")
 _NUMBERING_RE = re.compile(r"^(?:(?:#\s*\d+|\(\d+\)|\d+\s*[.)\]:]|\d+\s*[-–—](?=\s))\s*)+")
@@ -181,10 +182,11 @@ def _fields(cells: dict) -> dict:
     return found if {"name", "first"} & set(found.values()) else {}
 
 
-def _parse_table(table, joiner: str = " ") -> ParsedList:
-    """`table` yields one {column number: text} per line or spreadsheet row. `joiner` is what separated them."""
-    rows, size = [], 0
+def _parse_table(table, *, commas: bool = False) -> ParsedList:
+    """`table` yields one {column number: text} per line or spreadsheet row. `commas`: they were split on commas."""
+    rows, size, width = [], 0, 0
     for cells in table:
+        raw_width = len(cells)  # blank cells included
         cells = {col: v[:_MAX_CELL] for col, v in sorted(cells.items()) if v.strip()}
         if not cells:
             continue
@@ -193,18 +195,19 @@ def _parse_table(table, joiner: str = " ") -> ParsedList:
             break
         if len(cells) > MAX_CELLS_PER_ROW or size > MAX_UPLOAD:
             raise ListError("The list is too big. Keep only the columns you need.")
+        width = width if rows else raw_width  # of the first row, the header if there is one
         rows.append(cells)
     header = _fields(rows[0]) if rows else {}
-    width = len(rows[0]) if header else 0
     if header:
         del rows[0]
     if len(rows) > MAX_ROWS:
         raise ListError(f"The list has more than {MAX_ROWS} rows.")
 
+    one_column = commas and width == 1 and list(header.values()) == ["name"]
     records, aliases = [], 0
     for cells in rows:
-        if list(header.values()) == ["name"] and width == 1:  # one column: a comma in it is part of the name
-            record = {"name": joiner.join(cells.values())}
+        if one_column:  # a comma in it is part of the name
+            record = {"name": ",".join(cells.values())}
         elif header:
             record = {field: cells.get(col, "").strip() for col, field in header.items()}
             record["name"] = record.get("name") or f"{record.get('first', '')} {record.get('last', '')}"
@@ -232,7 +235,7 @@ def parse_text(text: str, *, is_csv: bool = False) -> ParsedList:
         if not comma and "," in first:
             comma = bool(_fields(dict(enumerate(next(csv.reader([first[:_MAX_CELL]]), [])))))
         if comma:
-            return _parse_table((dict(enumerate(row)) for row in _csv_rows(text, ",")), ",")
+            return _parse_table((dict(enumerate(row)) for row in _csv_rows(text, ",")), commas=True)
     elif is_csv:
         return _parse_table(dict(enumerate(row)) for row in _csv_rows(text, "\t"))
     return _parse_table(dict(enumerate(line.split("\t"))) for line in lines)
@@ -439,9 +442,12 @@ def read(root: Path, seminar: str) -> list:
 
 def _merge(new: list, old: list, columns: set) -> list:
     """`new`, taking the columns the input didn't have from the rows these people had before."""
-    before = {}
+    before, leads = {}, {}
     for row in old:
         before.setdefault(_key(row["name"]), []).append(row)
+        group = _clean_group(row["group"])
+        if group and row["communicator"]:
+            leads.setdefault(group, set()).add(row["communicator"])
     merged = []
     for row in new:
         rows = before.get(_key(row["name"]))
@@ -455,6 +461,9 @@ def _merge(new: list, old: list, columns: set) -> list:
             kept = {c: row[c] if c in columns else r[c] for c in COLUMNS}
             if "aliases" not in columns:
                 kept["aliases"] = aliases
+            if "communicator" not in columns and "group" in columns and _clean_group(r["group"]) != row["group"]:
+                found = leads.get(row["group"], ())  # they moved: the old communicator no longer applies
+                kept["communicator"] = next(iter(found)) if len(found) == 1 else ""
             merged.append(kept)
     return merged
 
