@@ -1,6 +1,7 @@
 """Live dashboard from tools/record_raw.py output (read-only on the raw files).
 
-Writes data/raw/<date>/dashboard.html (auto-refreshes every 60 s in the browser).
+Writes dashboard.html (auto-refreshes every 60 s in the browser) and live.json into the session folder,
+<raw>/<session id> (an old recording: data/raw/<date>).
 Usage: .venv\\Scripts\\python tools\\live_dashboard.py --since 19:40 [--loop 60]
 """
 from __future__ import annotations
@@ -22,7 +23,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-IST = timezone(timedelta(hours=5, minutes=30))
 MAX_PANEL_SLOT = 120.0  # s: a panel read covers until the next read, at most this long
 MAX_TILE_SLOT = 10.0    # s: a tile read covers until the next read, at most this long
 BRIDGE_S = 180.0        # s: camera/presence ranges separated by less than this are joined
@@ -33,7 +33,7 @@ import roster as rostermod  # noqa: E402
 import session_store as store  # noqa: E402
 import xlsx  # noqa: E402
 from session_store import seminar_slug  # noqa: E402,F401
-from timeutil import parse_since, parse_until, zone  # noqa: E402
+from timeutil import IST, parse_since, parse_until, zone, zone_label  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_ROLES = {"%": "host", "^": "leader", "#": "assistant"}  # used when no per-session roles were inferred
@@ -99,6 +99,17 @@ def chat_key(name: str) -> str:
     """Normalise a chat sender or participant name for matching."""
     n = ROLE_RE.sub("", name or "")
     return SYM_STRIP_RE.sub("", n).strip().casefold()
+
+
+def chat_time(text: str, captured: datetime) -> datetime | None:
+    """When a chat message marked 'HH:MM' (or '~HH:MM') was sent: at that time on the day it was captured, or the day
+    before if that would be long after the capture. None if the text is not a time."""
+    try:
+        hh, mm = text.lstrip("~").split(":")[:2]
+        when = captured.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+    except ValueError:
+        return None
+    return when - timedelta(days=1) if when - captured > timedelta(hours=12) else when
 
 
 def load(path: Path, since: datetime):
@@ -263,7 +274,7 @@ HOW_TO = [
     "Activity: every time range (present, camera on, unmuted, speaking, hand raised, in room) - pivot it by Name and Kind.",
     "Timeline: one row per person, one column per 5 minutes (3 = speaking, 2 = camera on, 1 = present with camera off, blank = not seen).",
     "Chat, Events, Rooms: one row per message / join-or-leave / room member; all are filterable tables.",
-    "All times are IST and real Excel date-times, so sorting and filtering by time works. Minutes are numbers.",
+    "All times are {tz} and real Excel date-times, so sorting and filtering by time works. Minutes are numbers.",
 ]
 FINAL_HOW_TO = [
     "Follow up: the people to reach out to - hand raised but not answered, not joined, camera never on.",
@@ -271,15 +282,15 @@ FINAL_HOW_TO = [
     "Activity: every time range (present, camera on, unmuted, speaking, hand raised, in room) - pivot it by Name and Kind.",
     "Timeline: one row per person, one column per 5 minutes (Speaking, Camera on, Present with camera off, blank = not seen).",
     "Chat, Events, Rooms: one row per message / join-or-leave / room member; all are filterable tables.",
-    "All times are IST and real Excel date-times, so sorting and filtering by time works. Minutes are numbers.",
+    "All times are {tz} and real Excel date-times, so sorting and filtering by time works. Minutes are numbers.",
 ]
 PEOPLE_COLS = [
     ("Name", "Merged person (a second device is counted once)."),
     ("Role", "Leader / Staff / Communicator / Assisting group / Participant (class list first, else Zoom-name symbols)."),
     ("Engagement", "Spoke / Visible listener (camera on >= 80%) / Partly visible (20-80%) / Camera off."),
     ("Devices", "Most devices seen at once for this person."),
-    ("First seen", "First complete list read with this person (IST)."),
-    ("Last seen", "Last complete list read with this person (IST)."),
+    ("First seen", "First complete list read with this person ({tz})."),
+    ("Last seen", "Last complete list read with this person ({tz})."),
     ("Present min", "Minutes in the participant list (complete reads only)."),
     ("Camera min", "Minutes with video on."),
     ("Camera %", "Camera min / Present min."),
@@ -436,17 +447,25 @@ def make_workbook(m: dict) -> bytes:
     order, t0, t1 = m["order"], m["t0"], m["t1"]
     chat_key_, room_label_ = m["chat_key"], m["room_label"]
 
-    def ist(dt):
-        return dt.astimezone(IST) if dt else None
+    tz = m["tz"]
+    tz_name = zone_label(tz)
+
+    def local(dt):
+        return dt.astimezone(tz) if dt else None
+
+    def how_to(lines):
+        return [[t.format(tz=tz_name)] for t in lines]
+
+    people_cols = [(name, about.format(tz=tz_name)) for name, about in PEOPLE_COLS]
 
     # ---- People -------------------------------------------------------------------
     gm = m.get("groups")
-    p_rows = [[n for n, _ in PEOPLE_COLS] + (["Group", "Communicator"] if gm else [])]
+    p_rows = [[n for n, _ in people_cols] + (["Group", "Communicator"] if gm else [])]
     for name, s in m.get("people_order") or order:
         g = m["chats"].get(chat_key_(name))
         react = "; ".join(f"{k} ×{v}" for k, v in sorted(s["react"].items(), key=lambda kv: (-kv[1], kv[0])))
         rooms = "; ".join(room_label_(r) for r in sorted(m["room_spans"].get(chat_key_(name), {})))
-        p_rows.append([name, KIND_LABEL[m.get("kinds", {}).get(name, "participant")], s["eng"], C(s["devices"], "int"), C(ist(s["first"]), "time"), C(ist(s["last"]), "time"),
+        p_rows.append([name, KIND_LABEL[m.get("kinds", {}).get(name, "participant")], s["eng"], C(s["devices"], "int"), C(local(s["first"]), "time"), C(local(s["last"]), "time"),
                        C(s["present"] / 60, "min"), C(s["camera"] / 60, "min"), C(s["pct"] / 100, "pct"),
                        C(s["unmuted"] / 60, "min"), C(s["speak"] / 60, "min"), C(s["turns"], "int"),
                        C(s["speak"] / m["total_speak"], "pct"), C(s["hand_n"], "int"), C(s["hand_t"] / 60, "min"),
@@ -464,7 +483,7 @@ def make_workbook(m: dict) -> bytes:
 
     def add_act(name, kind, detail, spans):
         for a, b in spans:
-            act.append([name, kind, detail, C(ist(a), "datetime_s"), C(ist(b), "datetime_s"),
+            act.append([name, kind, detail, C(local(a), "datetime_s"), C(local(b), "datetime_s"),
                         C(round((b - a).total_seconds() / 60, 3), "min")])
 
     for name, s in order:
@@ -478,7 +497,7 @@ def make_workbook(m: dict) -> bytes:
     # ---- Timeline heatmap -------------------------------------------------------------
     n_slots = max(1, math.ceil((t1 - t0).total_seconds() / SLOT_S))
     starts = [t0 + timedelta(seconds=SLOT_S * i) for i in range(n_slots)]
-    tl = [["Name"] + [f"{ist(x):%H:%M}" for x in starts]]
+    tl = [["Name"] + [f"{local(x):%H:%M}" for x in starts]]
 
     def hit(spans, x):
         e = x + timedelta(seconds=SLOT_S)
@@ -500,16 +519,10 @@ def make_workbook(m: dict) -> bytes:
                        table="tTimeline", cond=tcond)
 
     # ---- Chat -----------------------------------------------------------------------
-    day = ist(m["since"]).replace(hour=0, minute=0, second=0, microsecond=0)
     chat_rows = []
     for key, g in m["chats"].items():
-        for tm, tx in g["msgs"]:
-            try:
-                hh, mm = tm.lstrip("~").split(":")[:2]
-                when = day.replace(hour=int(hh), minute=int(mm))
-            except ValueError:
-                when = None
-            chat_rows.append((when or datetime.max.replace(tzinfo=IST),
+        for (tm, tx), when in zip(g["msgs"], g["when"]):
+            chat_rows.append((when or datetime.max.replace(tzinfo=tz),
                               [C(when, "time") if when else tm, g["name"], C(tx, "wrap"),
                                "yes" if key in m["stat_keys"] else "no"]))
     chat_rows.sort(key=lambda r: r[0])
@@ -519,7 +532,7 @@ def make_workbook(m: dict) -> bytes:
     # ---- Events -----------------------------------------------------------------------
     ev = [["Time", "Name", "Event"]]
     for t, k, n in m["events"]:
-        ev.append([C(ist(t), "time_s"), n, m["leave_label"](n, t) if k == "leave" else m["ev_text"](k)])
+        ev.append([C(local(t), "time_s"), n, m["leave_label"](n, t) if k == "leave" else m["ev_text"](k)])
     events = X.Sheet("Events", ev, widths=[10, 28, 40], freeze=(1, 0), table="tEvents")
 
     # ---- Summary ----------------------------------------------------------------------
@@ -527,8 +540,8 @@ def make_workbook(m: dict) -> bytes:
         return [C(title, "section"), C(None, "section"), C(None, "section")]
 
     S = [[C(f"{m['seminar']} — Seminar report {m['date']}", "title")],
-         [C("Session window", "bold"), f"{m['since_txt']} -> {m['last_read']} (IST)"],
-         [C("Generated", "bold"), f"{m['date']} {m['gen']} IST"],
+         [C("Session window", "bold"), f"{m['since_txt']} -> {m['last_read']} ({tz_name})"],
+         [C("Generated", "bold"), f"{m['date']} {m['gen']} {tz_name}"],
          [], section("Headline numbers" if final else "Key figures")]
     S += m["kpis"]
     if not final:
@@ -541,19 +554,19 @@ def make_workbook(m: dict) -> bytes:
                       f"{x['joined']} / {x['total']} ({x['pct']:.0f}%)",
                       "" if x["comm_joined"] is None else "Yes" if x["comm_joined"] else "No"])
     if final:
-        notes = [[C("Notes", "title")], [], section("How to use")] + [[t] for t in FINAL_HOW_TO]
+        notes = [[C("Notes", "title")], [], section("How to use")] + how_to(FINAL_HOW_TO)
         notes += [[], section("Timeline legend"),
                   [C("Speaking", "leg4"), "Speaking in that 5-minute slot"], [C("Camera on", "leg2"), "Camera on"],
                   [C("Present", "leg1"), "Present, camera off"], [C("blank", "center"), "Not seen"],
                   [], section("People sheet columns"), [C("Column", "header"), C("Meaning", "header")]]
-        notes += [[a, b] for a, b in PEOPLE_COLS]
+        notes += [[a, b] for a, b in people_cols]
     else:
-        S += [[], section("How to use")] + [[t] for t in HOW_TO]
+        S += [[], section("How to use")] + how_to(HOW_TO)
         S += [[], section("Timeline legend"),
               [C(3, "leg4"), "Speaking in that 5-minute slot"], [C(2, "leg2"), "Camera on"],
               [C(1, "leg1"), "Present, camera off"], [C("blank", "center"), "Not seen"],
               [], section("People sheet columns"), [C("Column", "header"), C("Meaning", "header")]]
-        S += [[a, b] for a, b in PEOPLE_COLS]
+        S += [[a, b] for a, b in people_cols]
     summary = X.Sheet("Summary", S, widths=[26, 62, 44])
 
     sheets = [summary, people, activity, timeline, chat, events]
@@ -565,7 +578,7 @@ def make_workbook(m: dict) -> bytes:
             fu += [[f["title"], n, g or None] for n, g in f["rows"]]
         sheets.insert(1, X.Sheet("Follow up", fu, widths=[28, 32, 16], freeze=(1, 0), table="tFollowUp"))
     jl = m["jl"]
-    jfmt = lambda dt: C(ist(dt), "time")  # noqa: E731
+    jfmt = lambda dt: C(local(dt), "time")  # noqa: E731
     role = lambda r: KIND_LABEL[r["kind"]]  # noqa: E731
     jrows = [["Name", "Role", "Group", "Joined", "Left", "Time in (min)", "Gaps", "Status"]]
     for r in jl["rows"]:
@@ -584,7 +597,7 @@ def make_workbook(m: dict) -> bytes:
         rr = [["Read time", "Room", "Count", "Member", "Joined"]]
         for room in rm:
             for mem in room["members"] or [None]:
-                rr.append([C(ist(rt), "time_s"), room_label_(room["room"]), C(room["count"], "int"),
+                rr.append([C(local(rt), "time_s"), room_label_(room["room"]), C(room["count"], "int"),
                            mem["name"] if mem else None,
                            ("yes" if mem.get("joined", True) else "no") if mem else None])
         sheets.append(X.Sheet("Rooms", rr, widths=[10, 22, 8, 30, 9], freeze=(1, 0), table="tRooms"))
@@ -1407,13 +1420,13 @@ def final_page(fm, live=False) -> str:
         acts = (f"<div class=acts><div class='hp {_esc(pill[0])}' id=health>{_esc(pill[1])}<small>{_esc(lr)}</small></div>"
                 "<button id=xl type=button>Download Excel</button>"
                 "<button id=snap type=button title='Save this page as an HTML file'>Download HTML</button></div>")
-        foot = f"Updated {_esc(fm['gen'])} IST from data/raw/{_esc(fm['date'])}"
+        foot = f"Updated {_esc(fm['gen'])} {_esc(fm['tz'])} from data/raw/{_esc(fm['folder'])}"
         js = LIVE_HEAD + XL_JS + FINAL_JS + SNAP_JS + LIVE_JS
     else:
         kind, name = "Seminar report", f"Seminar report {fm['date']}"
         acts = ("<div class=acts><button id=xl type=button>Download Excel</button>"
                 "<button id=snap type=button title='Save this page as an HTML file'>Download HTML</button></div>")
-        foot = f"Built {_esc(fm['built'])} IST from data/raw/{_esc(fm['date'])}"
+        foot = f"Built {_esc(fm['built'])} {_esc(fm['tz'])} from data/raw/{_esc(fm['folder'])}"
         js = LIVE_HEAD + XL_JS + FINAL_JS + SNAP_JS
         if fm.get("email_safe"):  # no embedded workbook, no Blob downloads: mail filters flag that as HTML smuggling
             acts, js = "", FINAL_JS
@@ -1430,9 +1443,10 @@ def final_page(fm, live=False) -> str:
 
 
 def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | None = None, roster=None,
-          *, seminar: str) -> str:
-    """Render the page. final=True: no auto-reload, health pill "Final". If `export` is a dict it is filled with
-    the tabular model: people (header+rows), chat, events, summary_html."""
+          *, seminar: str, tz: timezone = IST) -> str:
+    """Render the page, with every time shown in `tz`. final=True: no auto-reload, health pill "Final". If `export`
+    is a dict it is filled with the tabular model: people (header+rows), chat, events, summary_html, plus here_now
+    and zoom_people for live.json."""
     everything = datetime(2000, 1, 1, tzinfo=timezone.utc)
     panel_all = load(raw_dir / "panel.jsonl", everything)
     tiles_all = load(raw_dir / "tiles.jsonl", everything)
@@ -1582,7 +1596,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     last_full_ts = full[-1]["_ts"] if full else None
 
     def fmt_t(dt):
-        return dt.astimezone(IST).strftime("%H:%M") if dt else ""
+        return dt.astimezone(tz).strftime("%H:%M") if dt else ""
 
     def mins(sec):
         return f"{sec / 60:.1f}"
@@ -1592,7 +1606,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     span_total = max((t1 - t0).total_seconds(), 1)
 
     def fmt_s(dt):
-        return dt.astimezone(IST).strftime("%H:%M:%S")
+        return dt.astimezone(tz).strftime("%H:%M:%S")
 
     def dur_txt(sec):
         sec = int(round(sec))
@@ -1642,7 +1656,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     # ---- chat ----------------------------------------------------------------------
     chat_path = raw_dir / "chat.jsonl"
     chat_ok = chat_path.exists()
-    chats = {}  # key -> {"name", "msgs": [(time, text)], "sort"}
+    chats = {}  # key -> {"name", "msgs": [(time, text)], "when": [datetime or None], "sort": (date, time)}
     for m in load(chat_path, everything):
         sender, text = m.get("sender"), m.get("text")
         if not isinstance(sender, str) or not isinstance(text, str) or not chat_key(sender):
@@ -1650,8 +1664,11 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         tm = m.get("time") or fmt_t(m["_ts"])
         if m.get("time_inferred"):
             tm = "~" + tm
-        g = chats.setdefault(chat_key(sender), {"name": sender.strip(), "msgs": [], "sort": tm.lstrip("~")})
+        when = chat_time(tm, m["_ts"].astimezone(tz))
+        sort = ((when or m["_ts"].astimezone(tz)).date(), tm.lstrip("~"))
+        g = chats.setdefault(chat_key(sender), {"name": sender.strip(), "msgs": [], "when": [], "sort": sort})
         g["msgs"].append((tm, text))
+        g["when"].append(when)
     chat_keys = set(chats)
     stat_keys = defaultdict(list)
     for name in stats:
@@ -1835,7 +1852,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     top3 = 100 * sum(s["speak"] for _, s in ranked[:3]) / total_speak if ranked else 0
     dq_pct = 100 * len(ok_reads) / len(panel) if panel else None
     last_partial = fmt_t(partial[-1]["_ts"]) if partial else ""
-    since_txt = f"{since.astimezone(IST):%H:%M}"
+    since_txt = f"{since.astimezone(tz):%H:%M}"
     pct_now = f"{100 * cam_now / now_count:.0f}% of present" if now_count else ""
 
     raisers = [(n, s) for n, s in order if s["hand_n"]]
@@ -1966,9 +1983,10 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         pill = ("warn", "⚠ Speaker not visible — un-pin or show the video strip")
     else:
         pill = ("ok", "● Recording")
-    now_ist = datetime.now(IST)
-    gen = now_ist.strftime("%H:%M:%S")
-    date_txt = since.astimezone(IST).strftime("%Y-%m-%d")
+    now_local = datetime.now(tz)
+    gen = now_local.strftime("%H:%M:%S")
+    tz_name = zone_label(tz)
+    date_txt = since.astimezone(tz).strftime("%Y-%m-%d")
 
     rooms_html = ""
     if rooms_reads:
@@ -1979,7 +1997,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
             blocks.append(f"<div class=gi><b>{esc(room_label(room['room']))}</b> · {room['count']} participants"
                           + (f"<div class=gt>{esc(', '.join(names))}</div>" if names else
                              "<div class=none>members not expanded</div>") + "</div>")
-        rooms_html = (f"<div class=none>read {fmt_t(rt)} IST · {sum(room['count'] for room in rm)} people in {len(rm)} rooms</div>"
+        rooms_html = (f"<div class=none>read {fmt_t(rt)} {tz_name} · {sum(room['count'] for room in rm)} people in {len(rm)} rooms</div>"
                       f"<div class=glist>{''.join(blocks)}</div>")
 
     fm = None
@@ -2064,8 +2082,9 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
             for k in ("leader", "host", "communicator", "assistant")}
     fm = dict(
         seminar=seminar, team=team,
-        date=date_txt, date_long=date_long(since.astimezone(IST).date()),
-        sub=(f"{fmt_t(since)} – {fmt_t(last_ts)} IST" if final else f"since {fmt_t(since)} · updated {gen} IST")
+        date=date_txt, date_long=date_long(since.astimezone(tz).date()), tz=tz_name, folder=raw_dir.name,
+        sub=(f"{fmt_t(since)} – {fmt_t(last_ts)} {tz_name}" if final
+             else f"since {fmt_t(since)} · updated {gen} {tz_name}")
             + (f" · breakout rooms from {fmt_t(breakout[0])}" if breakout else ""),
         pill=pill, lr=lr, gen=gen,
         numbers=numbers, breakout=breakout,
@@ -2076,7 +2095,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         events_html=f"<ul>{ev_li}</ul>" if events else "No joins or leaves recorded.",
         dups=dup_groups, quality=(f"{dq_pct:.0f}% of reads complete" if dq_pct is not None else "no list reads"),
         quality_html=f"{esc(incomplete)} {esc(chat_note)}{chat_list}", rooms_html=rooms_html,
-        built=now_ist.strftime("%Y-%m-%d %H:%M"), stamp=download_stamp(now_ist, since.astimezone(IST).date()))
+        built=now_local.strftime("%Y-%m-%d %H:%M"), stamp=download_stamp(now_local, since.astimezone(tz).date()))
 
     if export is not None:
         def cell(x):  # neutralise spreadsheet formulas
@@ -2091,6 +2110,9 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                            len(g["msgs"]) if g else 0,
                            cell("; ".join(room_label(room) for room in sorted(room_spans.get(chat_key(name), {}))))]
                           + ([cell(v) for v in group_cols(gm, name)] if gm else []))
+        export["here_now"] = len(in_now)
+        export["zoom_people"] = [{"name": z, "joined": s["present"] > 0 or s["speak"] > 0, "kind": kinds[z]}
+                                 for z, s in order]
         export["people_header"] = ["name", "devices", "first_seen", "last_seen", "present_min", "camera_min",
                                    "camera_pct", "unmuted_min", "talk_min", "turns", "talk_share_pct", "raises",
                                    "hand_up_min", "reactions", "chat_messages", "rooms"] + (
@@ -2103,16 +2125,16 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                             for t, k, n in events]
         if final:
             export["summary_html"] = (
-                f"<h1>{esc(seminar)} — Seminar report {since.astimezone(IST):%Y-%m-%d}</h1>"
+                f"<h1>{esc(seminar)} — Seminar report {since.astimezone(tz):%Y-%m-%d}</h1>"
                 + "".join(f"<p><b>{esc(a)}</b>: {esc(b)} — {esc(c)}</p>" for a, b, c in kpi_rows)
                 + "".join(f"<p>{esc(f['title'])}: {len(f['rows'])}</p>" for f in numbers["follow"]))
         else:
-            export["summary_html"] = (f"<h1>Seminar report — {since.astimezone(IST):%Y-%m-%d}</h1>"
+            export["summary_html"] = (f"<h1>Seminar report — {since.astimezone(tz):%Y-%m-%d}</h1>"
                                       f"<div style='display:grid;gap:8px'>{kpis}</div>{insights}")
     xlsx_bytes = make_workbook(dict(
         date=date_txt, since=since, since_txt=since_txt, last_read=lr, gen=gen, t0=t0, t1=t1, final=final,
         follow=fm["numbers"]["follow"] if final else None,
-        jl=jl, ist_fmt=fmt_t,
+        jl=jl, ist_fmt=fmt_t, tz=tz,
         seminar=seminar, kinds=kinds,
         kpis=kpi_rows, insights=ins_txt, order=order, groups=gm, people_order=porder, total_speak=total_speak, chats=chats,
         stat_keys=stat_keys, events=events, room_spans=room_spans,
@@ -2138,6 +2160,16 @@ def write_csv(path: Path, header, rows) -> None:
         w = csv.writer(f)
         w.writerow(header)
         w.writerows(rows)
+
+
+def write_live(folder: Path, export: dict, tz: timezone) -> None:
+    """Write <folder>/live.json from a build() export. A failure (a reader may hold the file) only warns."""
+    live = {"updated": datetime.now(tz).isoformat(timespec="seconds"), "here_now": export["here_now"],
+            "zoom_people": export["zoom_people"]}
+    try:
+        store.write_json(folder / "live.json", live)
+    except OSError as e:
+        print(f"live.json not written: {e}", file=sys.stderr)
 
 
 def _now() -> datetime:
@@ -2197,14 +2229,14 @@ def run_test_email(config: str, to: str | None) -> int:
 
 
 def run_final(raw_dir: Path, since: datetime, out_dir: Path, email: bool, config: str,
-              to: str | None = None, no_email: bool = False, roster=None, *, seminar: str) -> int:
+              to: str | None = None, no_email: bool = False, roster=None, *, seminar: str, tz: timezone = IST) -> int:
     export: dict = {}
-    page = build(raw_dir, since, final=True, export=export, roster=roster, seminar=seminar)
+    page = build(raw_dir, since, final=True, export=export, roster=roster, seminar=seminar, tz=tz)
     out_dir.mkdir(parents=True, exist_ok=True)
-    now = _now().astimezone(IST)
+    now = _now().astimezone(tz)
     report = out_dir / "report.html"
     report.write_text(page, encoding="utf-8")
-    dated = out_dir / dated_report_name(now, since.astimezone(IST).date())
+    dated = out_dir / dated_report_name(now, since.astimezone(tz).date())
     dated.write_text(page, encoding="utf-8")
     dated.with_suffix(".xlsx").write_bytes(export["xlsx"])
     email_copy = dated.with_name(dated.stem + "-email.html")  # Gmail-safe: no embedded workbook or download script
@@ -2212,6 +2244,7 @@ def run_final(raw_dir: Path, since: datetime, out_dir: Path, email: bool, config
     write_csv(out_dir / "people.csv", export["people_header"], export["people"])
     write_csv(out_dir / "chat.csv", ["name", "time", "message"], export["chat"])
     write_csv(out_dir / "events.csv", ["time", "name", "event"], export["events"])
+    write_live(out_dir, export, tz)
     print(report)
     if not should_send(email, no_email, config):
         return 0
@@ -2284,12 +2317,22 @@ def _run(argv=None) -> int:
     if args.final:
         out_dir = Path(args.out) if args.out else data / "reports" / folder
         return run_final(raw_dir, since, out_dir, args.email, args.config, args.to, args.no_email, roster,
-                         seminar=seminar)
+                         seminar=seminar, tz=tz)
     until = parse_until(args.until, since)
     out = raw_dir / "dashboard.html"
     while True:
+        try:  # re-read the class list, so a new match shows on the next refresh
+            roster, line = resolve_roster(seminar, args.roster, data=data)
+            if line != roster_line:
+                roster_line = line
+                print(line)
+        except Exception:  # half-saved or locked: keep the last good one
+            traceback.print_exc()
         try:
-            out.write_text(build(raw_dir, since, roster=roster, seminar=seminar), encoding="utf-8")
+            export: dict = {}
+            page = build(raw_dir, since, export=export, roster=roster, seminar=seminar, tz=tz)
+            out.write_text(page, encoding="utf-8")
+            write_live(raw_dir, export, tz)
         except Exception:  # keep the live page alive through a bad read or a locked file
             traceback.print_exc()
             if not args.loop:

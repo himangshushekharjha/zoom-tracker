@@ -26,7 +26,8 @@ Join the meeting in Zoom, open the **Participants** panel, then:
 ```
 
 `--seminar` is required: it names the report and picks the class list. This starts the recorders and the live dashboard, stops at 22:00 and writes the final report.
-**All times are IST** (India Standard Time).
+**Command-line times are IST** (India Standard Time). A report shows times in its session's own time zone, which is the
+PC's time zone when the session started; recordings in plain date folders are shown in IST.
 
 - `--until` earlier than now means tomorrow. Without `--until` the session stops after 12 hours.
 - Each run gets its own folder, `data/raw/<session>/`, where `<session>` is `<date>-<HHMM>-<seminar>`.
@@ -74,7 +75,8 @@ group,communicator,name,role,aliases,listed
 | `listed` | `yes` if on the official class list |
 
 Small spelling differences match automatically. If someone still shows as "Not on roster", add their Zoom
-name to `aliases`. Never add phone numbers.
+name to `aliases`. Never add phone numbers. A `Guest / Inviter` name matches only when the part before the slash is
+a listed name or alias. The live dashboard re-reads the class list on every refresh.
 
 ## What you get
 
@@ -85,6 +87,7 @@ name to `aliases`. Never add phone numbers.
 | Excel workbook | same name, `.xlsx` |
 | Copy for email | same name, ending `-email.html` |
 | CSVs | `people.csv`, `chat.csv`, `events.csv` in the same folder |
+| Live numbers and everyone seen | `live.json` in `data/raw/<session>/` (each refresh) and beside the final report |
 | Raw recordings and logs | `data/raw/<session>/*.jsonl`, `data/raw/<session>/logs/` |
 
 **Sending by Gmail?** Attach the `-email.html` copy and the `.xlsx`. Gmail blocks the full HTML because its
@@ -146,7 +149,7 @@ With `auto = true` the report is emailed when a session ends. `--email` forces i
 
 - Zoom's window layout can change with an update and break the reading. `tools/probe_zoom.py` shows what Zoom exposes.
 - If a breakout room's title is missed in one reading, its people briefly show under the room above.
-- A guest whose name is close to a class-list name can be matched to that person. Check guest counts by eye.
+- A guest whose name is the same as a class-list name is matched to that person. Check guest counts by eye.
 - The live dashboard loads its code once. Restart the session to see code changes there.
 
 ## Troubleshooting

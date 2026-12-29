@@ -213,3 +213,12 @@ def test_breakout_rename_matches_the_person_not_the_communicator(tmp_path):
                        "5,Latha,Charulata S,member,,yes\n")
     m = R.match(r, ["03 Arvind Raj / Rohan Dev Mehra", "Charulata S/ Latha G", "Rohan Dev Mehra"])
     assert m == {"Charulata S/ Latha G": "Charulata S", "Rohan Dev Mehra": "Rohan Dev Mehra"}
+
+
+def test_guest_with_similar_name_is_not_matched(tmp_path):
+    r = make(tmp_path, "group,communicator,name,role,aliases,listed\n"
+                       "1,Cara,Revathi R,member,Revathi Ramesh,yes\n")
+    assert R.match(r, ["01 Revathi K / Meera Pillai", "Revathi Ramsh / Meera Pillai"]) == {}
+    assert R.match(r, ["Revathi R / Meera Pillai"]) == {"Revathi R / Meera Pillai": "Revathi R"}
+    assert R.match(r, ["Revathi Ramesh / Meera Pillai"]) == {"Revathi Ramesh / Meera Pillai": "Revathi R"}
+    assert R.match(r, ["01 Revathi K"]) == {"01 Revathi K": "Revathi R"}  # ordinary names still match fuzzily

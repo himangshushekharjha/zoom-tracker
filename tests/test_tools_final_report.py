@@ -481,7 +481,7 @@ def test_zoom_name_second_line_only_when_it_differs():
                          {}, set(), lambda q: "", FMT)
     by = {r["name"]: r for r in rows}
     assert not by["Ann Marie"]["zoom_differs"] and by["Bo"]["zoom_differs"]
-    page = ld.final_page(dict(seminar="S", date="2026-11-04", date_long="x", sub="s", xlsx_b64="", stamp="x", built="b",
+    page = ld.final_page(dict(seminar="S", date="2026-11-04", date_long="x", sub="s", xlsx_b64="", stamp="x", built="b", tz="IST", folder="f",
                               rows=rows, nums=[], gchips=[], breakout=None, svg="",
                               team=dict(leader=[], host=[], communicator=[]), dups=[], quality="q", quality_html="",
                               rooms_html="", n_events=0, events_html="", groups_note=""))
@@ -494,3 +494,72 @@ def test_default_sort_hooks_and_row_order(raw, roster):
     names = re.findall(r"<tr class=(?:main|pn)[^>]*><td>([^<]+)", page)
     assert names.index("Cara") < names.index("Ann") < names.index("Bob") < names.index("Dan")  # group 1: communicator first
     assert names.index("Sam") > names.index("Dan")  # the team after the groups
+
+
+# ---- session time zone, sessions past midnight, footers ------------------------------------------------
+
+NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def xlsx_sheet(data, name):
+    """Rows of one sheet as lists: strings as text, numbers as float (empty cells left out)."""
+    z = zipfile.ZipFile(io.BytesIO(data))
+    sst = ["".join(si.itertext()) for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall(NS + "si")]
+    names = re.findall(r'<sheet name="([^"]+)"', z.read("xl/workbook.xml").decode())
+    sheet = ET.fromstring(z.read(f"xl/worksheets/sheet{names.index(name) + 1}.xml"))
+    rows = []
+    for row in sheet.iter(NS + "row"):
+        cells = [(c.get("t"), c.findtext(NS + "v")) for c in row.findall(NS + "c")]
+        rows.append([sst[int(v)] if t == "s" else float(v) for t, v in cells if v is not None])
+    return rows
+
+
+def serial(*args):
+    return (datetime(*args) - datetime(1899, 12, 30)).total_seconds() / 86400
+
+
+@pytest.mark.parametrize("final", [True, False])
+def test_report_uses_session_time_zone(raw, roster, final):
+    export = {}
+    page = ld.build(raw, SINCE, final=final, export=export, roster=roster, seminar="Demo Seminar", tz=ld.zone(60))
+    z = zipfile.ZipFile(io.BytesIO(export["xlsx"]))
+    strings = " ".join(ET.fromstring(z.read("xl/sharedStrings.xml")).itertext())
+    for text in (page_text(page), strings, page_text(export["summary_html"])):
+        assert not re.search(r"\bIST\b", text)
+    assert "UTC+01:00" in page_text(page) and "UTC+01:00" in strings
+    assert "15:10" in page_text(page) and "19:40" not in page_text(page)   # since: 14:10 UTC
+    people = export["people"]
+    assert {p[export["people_header"].index("first_seen")] for p in people} == {"15:15"}
+    first = next(r for r in xlsx_sheet(export["xlsx"], "People") if r[0] == "Ann")
+    assert serial(2026, 11, 4, 15, 15) == pytest.approx(min(x for x in first if isinstance(x, float) and x > 40000))
+
+
+def test_run_final_names_files_in_the_session_zone(raw, tmp_path, monkeypatch):
+    monkeypatch.setattr(ld, "_now", lambda: datetime(2026, 11, 4, 22, 7, tzinfo=ld.IST))  # 17:37 at UTC+01:00
+    out = tmp_path / "out"
+    assert ld.run_final(raw, SINCE, out, False, "none.toml", no_email=True, seminar="Demo Seminar", tz=ld.zone(60)) == 0
+    assert (out / "report-2026-11-04-1737.html").exists()
+
+
+@pytest.mark.parametrize("final", [True, False])
+def test_footer_names_the_session_folder(tmp_path, raw, final):
+    folder = raw.rename(tmp_path / "2026-11-04-1945-demo-seminar")
+    page = ld.build(folder, SINCE, final=final, seminar="Demo Seminar")
+    assert "from data/raw/2026-11-04-1945-demo-seminar</div>" in page
+    assert str(tmp_path) not in page
+
+
+def test_chat_past_midnight_keeps_its_order(raw):
+    def msg(captured_min, sender, at, text):  # captured_min: minutes after 23:00 IST (17:30 UTC)
+        when = datetime(2026, 11, 4, 17, 30, tzinfo=timezone.utc) + timedelta(minutes=captured_min)
+        return {"ts": when.isoformat(), "sender": sender, "time": at, "text": text}
+
+    jl(raw / "chat.jsonl", [msg(5, "Ann", "22:50", "before the start"), msg(80, "Zed", "00:10", "after midnight"),
+                            msg(80, "Bob", "23:55", "read after midnight")])
+    export = {}
+    ld.build(raw, datetime(2026, 11, 4, 23, 0, tzinfo=ld.IST), final=True, export=export, seminar="Demo Seminar")
+    rows = xlsx_sheet(export["xlsx"], "Chat")[1:]
+    assert [r[2] for r in rows] == ["before the start", "read after midnight", "after midnight"]
+    assert [r[0] for r in rows] == pytest.approx(
+        [serial(2026, 11, 4, 22, 50), serial(2026, 11, 4, 23, 55), serial(2026, 11, 5, 0, 10)])
+    assert [r[0] for r in export["chat"]] == ["Ann", "Bob", "Zed"]

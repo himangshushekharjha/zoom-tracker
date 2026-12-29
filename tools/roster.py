@@ -127,7 +127,8 @@ def score(a: str, b: str) -> float:
 
 def match_detail(roster: Roster, zoom_names) -> dict:
     """zoom name -> (roster name, score, kind) with kind exact | alias | fuzzy. Greedy, best score first,
-    one Zoom name -> one roster person (several Zoom names may share a person, e.g. two devices)."""
+    one Zoom name -> one roster person (several Zoom names may share a person, e.g. two devices).
+    "Guest / Inviter" names match only when the part before the slash scores 1.0."""
     forms = {}  # roster name -> [(normalised form, is_alias)]
     for p in roster.people.values():
         forms[p.name] = [(norm(p.name), False)] + [(norm(a), True) for a in p.aliases]
@@ -136,6 +137,7 @@ def match_detail(roster: Roster, zoom_names) -> dict:
         nz = norm(z)
         if not nz:
             continue
+        need = 1.0 if "/" in z else MIN_SCORE  # a guest is often named much like someone on the class list
         for rname, fs in forms.items():
             best = (0.0, "fuzzy")
             for f, is_alias in fs:
@@ -147,7 +149,7 @@ def match_detail(roster: Roster, zoom_names) -> dict:
                     cand = (score(nz, f), "fuzzy")
                 if cand[0] > best[0]:
                     best = cand
-            if best[0] >= MIN_SCORE:
+            if best[0] >= need:
                 pairs.append((-best[0], z, rname, best[1]))
     pairs.sort(key=lambda t: (t[0], t[1], t[2]))
     out = {}

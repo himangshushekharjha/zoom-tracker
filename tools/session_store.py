@@ -120,7 +120,7 @@ def _retry(action):
             time.sleep(0.05)
 
 
-def _write_json(path: Path, data: dict) -> None:
+def write_json(path: Path, data: dict) -> None:
     """Atomic: a temp file beside `path`, then os.replace."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
@@ -145,7 +145,7 @@ def save(root: Path, s: Session) -> None:
         return
     data = asdict(s)
     del data["legacy"]
-    _write_json(raw_dir(root, s.id) / "session.json", data)
+    write_json(raw_dir(root, s.id) / "session.json", data)
 
 
 def _aware(text) -> datetime | None:
@@ -292,4 +292,4 @@ def read_settings(root: Path) -> dict:
 
 def write_settings(root: Path, d: dict) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    _write_json(root / "settings.json", d)
+    write_json(root / "settings.json", d)

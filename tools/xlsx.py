@@ -80,7 +80,7 @@ def cell_ref(row: int, col: int) -> str:
 
 
 def serial(dt: datetime) -> float:
-    """Datetime -> Excel serial. Aware datetimes are used as wall-clock in their own tz (callers pass IST)."""
+    """Datetime -> Excel serial. Aware datetimes are used as wall-clock in their own tz (callers pass the report's zone)."""
     naive = dt.replace(tzinfo=None)
     d = naive - EPOCH
     return d.days + d.seconds / 86400 + d.microseconds / 86400e6
