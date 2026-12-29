@@ -4,6 +4,7 @@ Choices are kept per seminar in <data>/rosters/<slug>.choices.json, so they hold
   person   {Zoom name: class-list name}  (also added to the class list as an alias)
   guest    {Zoom name: guest name}       the same name, or another guest's: "same guest as"
   skip     [name]                        "Don't count": a class-list name or a Zoom name
+  count    [Zoom name]                   "Count as participant": a helper known only by a symbol
   aliased  {Zoom name: class-list name}  aliases a choice added here, the only ones "undo" takes out again
 """
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -19,8 +20,9 @@ import class_list
 import roster as rostermod
 import session_store as store
 
-ACTIONS = ("person", "guest", "skip", "undo")
+ACTIONS = ("person", "guest", "skip", "count", "undo")
 _TEAM = ("host", "leader", "assistant")
+CLOSE = 0.75  # how like a name must be to be suggested at all
 _LEADING = re.compile(r"^(?:(?![(\[{])[\W\d_])+")  # symbols and numbers in front of a name
 _LOCK = threading.Lock()  # one read-change-write at a time
 
@@ -36,7 +38,9 @@ class Attendance:
     skipped: list[str]
     guests: list[str]
     team: list[str]        # hosts and helpers known only by their Zoom symbol
-    unknown: list[dict]    # {"name", "suggest": [str], "maybe_guest": bool}
+    unknown: list[dict]    # {"name", "suggest": [str], "maybe_guest": bool, "note": str}
+    helpers: list[dict] = field(default_factory=list)  # of team, those a choice may move: {"name", "shown", "note"}
+    who: dict = field(default_factory=dict)  # Zoom name -> (bucket, identity, name shown), for the report's rows
 
 
 def _shown(name: str) -> str:
@@ -92,57 +96,129 @@ def _root(under: dict, key: str) -> str:
     return seen[-1]
 
 
-def _suggest(roster, name: str, attended: set) -> list:
+def _suggest(roster, name: str, attended: set, skipped: set) -> list:
+    """Up to 3 people on the class list who may be meant, those who haven't joined first."""
     wanted = rostermod.norm(name)
+    first = wanted.split()[0] if wanted else ""
     words = {w for w in wanted.split() if len(w) >= 4}
     found = []
     for person in roster.people.values():
-        forms = [rostermod.norm(f) for f in (person.name, *person.aliases)]
-        score = max(rostermod.score(wanted, f) for f in forms)
-        if score >= 0.6 or any(words & set(f.split()) for f in forms):
-            found.append((person.name in attended, -score, person.name.casefold(), person.name))
+        if person.name in skipped:
+            continue
+        forms = [f for f in map(rostermod.norm, (person.name, *person.aliases)) if f]
+        score = max((rostermod.score(wanted, f) for f in forms), default=0.0)
+        firsts = [f.split()[0] for f in forms]
+        begins = len(first) >= 3 and any(f.startswith(first) for f in firsts)  # "Asha" for "Asharani Demo"
+        if score >= CLOSE or begins or words & set(firsts):
+            found.append((person.name in attended, first not in firsts, -score, person.name.casefold(), person.name))
     return [f[-1] for f in sorted(found)[:3]]
 
 
+def _and(names: list) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def note_text(name: str, suggest: list, roster, attended: set) -> str:
+    """The sentence about a name that is like someone on the class list; "" if it is like nobody. The page, the
+    report and Excel show exactly this."""
+    if not suggest:
+        return ""
+    shown, wanted = _shown(name), rostermod.norm(name)
+    same = [n for n in suggest if wanted in map(rostermod.norm, (n, *roster.people[n].aliases))]
+    if len(same) > 1:
+        return f"{shown} joined. {_and(same)} on the class list both go by that name. Same person as one of them?"
+    parts = [f"{shown} joined, but isn't on the class list."]
+    away, here = [n for n in suggest if n not in attended], [n for n in suggest if n in attended]
+    if away:
+        parts.append(f"{_and(away)} {'is' if len(away) == 1 else 'are'} on the list and "
+                     f"{'hasn' if len(away) == 1 else 'haven'}'t joined.")
+    if here:
+        parts.append(f"{_and(here)} {'is' if len(here) == 1 else 'are'} already in.")
+    parts.append("Same person?" if len(suggest) == 1 else "Same person as one of them?")
+    return " ".join(parts)
+
+
 def summarise(zoom_people: list[dict], roster: rostermod.Roster | None, choices: dict) -> Attendance:
+    """The one count. Every number and list about who came is taken from here."""
     people = _joined(zoom_people)
     listed = roster.people if roster else {}
     matches = rostermod.match_detail(roster, [p["name"] for p in people]) if roster else {}
     skip = set(choices["skip"])
     skip_keys = {_key(s) for s in skip}
+    count_keys = {_key(n) for n in choices.get("count", ())}
     under, label = _guests(choices)
 
-    attended, skipped, guests, team, unknown = {}, set(), {}, set(), []
+    attended, skipped, guests, team, helpers, unknown, who = {}, set(), {}, set(), {}, [], {}
     for p in people:
         name = p["name"]
         chosen = choices["person"].get(name)
         key = _key(name)
-        match, score, _ = (chosen, 1.0, "") if chosen in listed else matches.get(name, (None, 0.0, ""))
-        if score < 1.0 and key in under:  # an accepted guest who only looks like someone on the list
-            match = None
+        match = chosen if chosen in listed else matches.get(name, (None,))[0]
         if name in skip or (match in skip if match else key in skip_keys):
             skipped.add(match or _shown(name))
+            who[name] = ("skipped", match or _shown(name))
         elif match:
             attended[match] = match
+            who[name] = ("attended", match)
         elif key in under:
-            spellings = guests.setdefault(_root(under, key), {})
-            spellings[key] = name
+            root = _root(under, key)
+            guests.setdefault(root, {})[key] = name
+            who[name] = ("guest", root)
+        elif key in count_keys:
+            attended[key] = _shown(name)
+            who[name] = ("attended", key)
         elif _zoom_kind(p) in _TEAM:
             team.add(_shown(name))
+            who[name] = ("team", _shown(name))
+            if not p.get("marked"):  # Zoom itself says who is host; a symbol only suggests it
+                helpers.setdefault(_shown(name), name)
         elif not roster and not rostermod.is_guest_name(name):
             attended[key] = _shown(name)
+            who[name] = ("attended", key)
         else:
             unknown.append(name)
+            who[name] = ("unsorted", name)
 
     skipped = (skipped | (skip & set(listed))) - set(attended.values())  # one device skipped, another counted
+    shown = {root: _shown(spellings.get(root) or label[root]) for root, spellings in guests.items()}
+    labels = {"attended": attended, "guest": shown}
+    came = set(attended.values())
+
+    def ask(name):
+        """(who may be meant, the sentence). A "Guest / Inviter" name has its own rules and no sentence."""
+        suggest = _suggest(roster, name, came, skipped) if roster else []
+        return suggest, "" if rostermod.is_guest_name(name) else note_text(name, suggest, roster, came)
+
+    open_names = []
+    for n in _by_name(unknown):
+        suggest, note = ask(n)
+        open_names.append({"name": n, "suggest": suggest, "maybe_guest": rostermod.is_guest_name(n), "note": note})
     return Attendance(
         attended=_by_name(attended.values()),
         not_joined=_by_name(n for n in listed if n not in attended and n not in skipped),
         skipped=_by_name(skipped),
-        guests=_by_name(_shown(spellings.get(root) or label[root]) for root, spellings in guests.items()),
+        guests=_by_name(shown.values()),
         team=_by_name(team),
-        unknown=[{"name": n, "suggest": _suggest(roster, n, set(attended)) if roster else [],
-                  "maybe_guest": rostermod.is_guest_name(n)} for n in _by_name(unknown)])
+        unknown=open_names,
+        helpers=[{"name": helpers[n], "shown": n, "note": ask(helpers[n])[1]} for n in _by_name(helpers)],
+        who={z: (bucket, ident, labels.get(bucket, {}).get(ident, z if bucket == "unsorted" else ident))
+             for z, (bucket, ident) in who.items()})
+
+
+def notes(a: Attendance) -> list:
+    """The sentences about names still to check."""
+    return [e["note"] for e in (*a.unknown, *a.helpers) if e["note"]]
+
+
+def to_check(n: int) -> str:
+    """What stands next to "Not joined"."""
+    return f"{n} {'name' if n == 1 else 'names'} to check, see Notes" if n else ""
+
+
+def counted(a: Attendance) -> dict:
+    """What a report says about who came, kept with it: when the page's differs, the report is out of date."""
+    return {"attended": a.attended, "not_joined": a.not_joined, "guests": a.guests, "team": a.team,
+            "skipped": a.skipped, "open": [u["name"] for u in a.unknown], "notes": notes(a)}
 
 
 def applied(choices: dict, zoom_people: list, roster) -> list:
@@ -152,6 +228,7 @@ def applied(choices: dict, zoom_people: list, roster) -> list:
     listed = roster.people if roster else {}
     found = [(n, f"Not counted: {n}") for n in choices["skip"] if n in listed or _key(n) in keys]
     found += [(n, f"{n} is {p}") for n, p in choices["person"].items() if n in names]
+    found += [(n, f"Counted as participant: {_shown(n)}") for n in choices.get("count", ()) if _key(n) in keys]
     under, _ = _guests(choices)
     for n, target in choices["guest"].items():
         key = _key(n)
@@ -176,7 +253,7 @@ def choices_path(root: Path, seminar: str) -> Path:
 
 
 def _empty() -> dict:
-    return {"guest": {}, "person": {}, "skip": [], "aliased": {}}
+    return {"guest": {}, "person": {}, "skip": [], "count": [], "aliased": {}}
 
 
 def read_choices(root: Path, seminar: str) -> dict:
@@ -190,7 +267,8 @@ def read_choices(root: Path, seminar: str) -> dict:
         raise Damaged(path.name) from None
     try:
         data = {**_empty(), **json.loads(text)}
-        good = isinstance(data["skip"], list) and all(isinstance(n, str) for n in data["skip"]) and all(
+        good = all(isinstance(data[k], list) and all(isinstance(n, str) for n in data[k])
+                   for k in ("skip", "count")) and all(
             isinstance(data[k], dict) and all(isinstance(v, str) for v in data[k].values())
             for k in ("guest", "person", "aliased"))
     except (ValueError, TypeError, RecursionError):
@@ -215,6 +293,7 @@ def _forget(root: Path, seminar: str, choices: dict, name: str) -> None:
     """Drop what was decided about `name`, and the alias that decision added."""
     if name in choices["skip"]:
         choices["skip"].remove(name)
+    choices["count"] = [n for n in choices["count"] if _key(n) != _key(name)]
     choices["person"].pop(name, None)
     person = choices["aliased"].pop(name, None)
     if person and _on_list(root, seminar, person):  # else there is nothing left to take out
@@ -245,6 +324,9 @@ def choose(root: Path, seminar: str, name: str, action: str, person: str | None 
                 _forget(root, seminar, choices, name)
                 if merged:
                     choices["guest"][name] = name
+        elif action == "count":
+            _forget(root, seminar, choices, name)
+            choices["count"].append(name)
         elif action == "person":
             if not (person and _on_list(root, seminar, person)):
                 raise class_list.ListError(f"{person or 'That person'} is not on the class list.")

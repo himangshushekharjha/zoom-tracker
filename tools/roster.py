@@ -9,13 +9,13 @@ import csv
 import difflib
 import io
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
 from class_list import _decode  # UTF-8, or what Excel saves as "CSV": one rule for both readers
 
-MIN_SCORE = 0.85
 STAFF_LABEL = "Hosts & staff"
 _TAG_RE = re.compile(r"\((?:host|co-host|me|guest)(?:,\s*(?:host|co-host|me|guest))*\)", re.I)
 _PRONOUN = r"(?:she|her|hers|he|him|his|they|them|their|theirs|ze|zir|xe|xem)"
@@ -103,38 +103,43 @@ def is_guest_name(zoom_name: str) -> bool:
     return guest_part(zoom_name) is not None
 
 
+def _words(text: str) -> str:
+    """Letters, with the marks that belong to them (the vowel signs of Hindi or Tamil, accents); everything else
+    becomes a space. Invisible joiners are dropped."""
+    out, letter = [], False
+    for c in unicodedata.normalize("NFC", text):
+        category = unicodedata.category(c)
+        if category == "Cf":
+            continue
+        letter = c.isalpha() or (letter and category[0] == "M")
+        out.append(c if letter else " ")
+    return " ".join("".join(out).split())
+
+
 def norm(name: str) -> str:
-    """Zoom/roster name -> lower-case words: pronouns, role tags, leading #%^*. markers, digits and punctuation
-    removed.
+    """Zoom/roster name -> lower-case words: pronouns, Zoom's role tags, symbols, numbers and punctuation removed.
     A breakout rename "Arvind Raj / Rohan" keeps only the part before the slash (the person, not the
     communicator)."""
     n = _PRONOUNS_RE.sub(" ", name or "").split("/")[0]
-    n = _TAG_RE.sub(" ", n)
-    n = re.sub(r"^[\W_]+", "", n)
-    n = re.sub(r"[\W\d_]+", " ", n)
-    return " ".join(n.split()).casefold()
+    return _words(_TAG_RE.sub(" ", n)).casefold()
 
 
 def toks(k: str) -> list:
     return k.split()
 
 
-def compact(k: str) -> str:
-    return "".join(sorted(toks(k)))
-
-
 def _whole(k: str) -> tuple:
-    """score() is 1.0 exactly when two names share one of these."""
-    return compact(k), "".join(toks(k))
+    """The two other ways of writing the same name: its words in any order, its letters run together."""
+    return tuple(sorted(toks(k))), "".join(toks(k))
 
 
 @lru_cache(maxsize=1 << 17)  # the live page asks about the same names again and again
 def score(a: str, b: str) -> float:
-    """Similarity of two normalised names, 0..1 (1.0 = same words in any order / same letters when joined)."""
+    """Likeness of two normalised names, 0..1, for suggestions only: who is who is match_detail's to say."""
     ta, tb = set(toks(a)), set(toks(b))
     if not ta or not tb:
         return 0.0
-    if compact(a) == compact(b) or "".join(toks(a)) == "".join(toks(b)):
+    if _whole(a)[0] == _whole(b)[0] or _whole(a)[1] == _whole(b)[1]:
         return 1.0
     small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
     # a single word inside a longer name is not evidence of the same person (Mahendra, Mini ...)
@@ -161,46 +166,31 @@ def score(a: str, b: str) -> float:
 
 
 def match_detail(roster: Roster, zoom_names) -> dict:
-    """zoom name -> (roster name, score, kind) with kind exact | alias | fuzzy. Greedy, best score first,
-    one Zoom name -> one roster person (several Zoom names may share a person, e.g. two devices).
-    "Guest / Inviter" names (is_guest_name) match only when the part before the slash scores 1.0."""
-    forms = {}  # roster name -> [(normalised form, is_alias)]
+    """zoom name -> (roster name, 1.0, kind), for the same name only (several Zoom names may share a person, e.g. two
+    devices). kind: exact | alias | same (the words in another order, or run together). A name that is only similar
+    is left out, and so is one that two people on the list go by: nobody is counted on a guess."""
+    exact, loose = {}, ({}, {})  # form -> {roster name: 0 for the name itself, 1 for an alias}
     for p in roster.people.values():
-        forms[p.name] = [(norm(p.name), False)] + [(norm(a), True) for a in p.aliases]
-    certain = ({}, {})  # compact / joined form -> who has it
-    for rname, fs in forms.items():
-        for f, _ in fs:
-            if f:
-                for found, k in zip(certain, _whole(f)):
-                    found.setdefault(k, set()).add(rname)
-    pairs = []
+        for rank, form in [(0, norm(p.name))] + [(1, norm(a)) for a in p.aliases]:
+            if not form:
+                continue
+            for found, k in zip((exact, *loose), (form, *_whole(form))):
+                who = found.setdefault(k, {})
+                who[p.name] = min(rank, who.get(p.name, rank))
+    out = {}
     for z in zoom_names:
         nz = norm(z)
         if not nz:
             continue
-        need = 1.0 if is_guest_name(z) else MIN_SCORE  # a guest is often named much like someone on the class list
-        sure = set().union(*(found.get(k, ()) for found, k in zip(certain, _whole(nz))))
-        # nothing can beat 1.0, so only they need looking at; a guest needs 1.0
-        for rname in sure or (() if need == 1.0 else forms):
-            fs, best = forms[rname], (0.0, "fuzzy")
-            for f, is_alias in fs:
-                if not f:
-                    continue
-                if f == nz:
-                    cand = (1.0, "alias" if is_alias else "exact")
-                elif _whole(f)[0] == _whole(nz)[0] or _whole(f)[1] == _whole(nz)[1]:
-                    cand = (1.0, "fuzzy")
-                else:
-                    cand = (score(nz, f), "fuzzy")
-                if cand[0] > best[0]:
-                    best = cand
-            if best[0] >= need:
-                pairs.append((-best[0], z, rname, best[1]))
-    pairs.sort(key=lambda t: (t[0], t[1], t[2]))
-    out = {}
-    for neg, z, rname, kind in pairs:
-        if z not in out:
-            out[z] = (rname, -neg, kind)
+        hits = exact.get(nz)
+        if not hits:
+            hits = {name: 2 for found, k in zip(loose, _whole(nz)) for name in found.get(k, ())}
+        if not hits:
+            continue
+        best = min(hits.values())
+        names = [name for name, rank in hits.items() if rank == best]
+        if len(names) == 1:
+            out[z] = (names[0], 1.0, ("exact", "alias", "same")[best])
     return out
 
 

@@ -58,14 +58,13 @@ def test_load_quoted_aliases_multi_group_blank_group(tmp_path):
 
 def test_match_positive_cases(tmp_path):
     r = make(tmp_path)
-    zoom = ["# Rohan Dev Mehra (Host)", "K Devanathan", "Zubair CN", "ZUBAIR C N", "Kavita Tamhne",
+    zoom = ["# Rohan Dev Mehra (Host)", "K Devanathan", "Zubair CN", "ZUBAIR C N",
             "Sundaram .", "Pallav Modak OPM", "Mahendra", "KESHAVAAVARMAN S U", "%Sunita Babu 12",
-            "Raghavan, Sarala", "^ Vikrant", "Colin Kumar", "Kumar Testerly Colin"]
+            "Raghavan, Sarala", "^ Vikrant", "Kumar Testerly Colin"]
     m = R.match(r, zoom)
     assert m["# Rohan Dev Mehra (Host)"] == "Rohan Dev Mehra"
     assert m["K Devanathan"] == "Devanathan K"
     assert m["Zubair CN"] == "Zubair C N" and m["ZUBAIR C N"] == "Zubair C N"  # two names, one person
-    assert m["Kavita Tamhne"] == "Kavita Tamhane"
     assert m["Sundaram ."] == "Sundaram"
     assert m["Pallav Modak OPM"] == "Pallav Modak"
     assert m["Mahendra"] == "Mahendra Pothula Velu"  # via its explicit alias
@@ -73,13 +72,13 @@ def test_match_positive_cases(tmp_path):
     assert m["%Sunita Babu 12"] == "Sunita Babu"
     assert m["Raghavan, Sarala"] == "Sarala Raghavan"
     assert m["^ Vikrant"] == "Vikrant"
-    assert m["Colin Kumar"] == "Colin Kumar Testerly"  # two-word subset with a >=4 letter token
     assert m["Kumar Testerly Colin"] == "Colin Kumar Testerly"
 
 
 def test_match_negative_cases(tmp_path):
     r = make(tmp_path)
     m = R.match(r, ["Dr Mini", "Mini", "Mahendra Kumar", "Sundaram Nair", "Zed", "Zubair", "Sandesh Mini Kumar"])
+    assert R.match(r, ["Kavita Tamhne", "Colin Kumar"]) == {}  # a typo or half a name is asked about, never counted
     assert "Dr Mini" not in m and "Mini" not in m   # a single short token is never enough
     assert "Zed" not in m and "Zubair" not in m
     assert m.get("Mahendra Kumar") != "Mahendra Pothula Velu"
@@ -88,9 +87,9 @@ def test_match_negative_cases(tmp_path):
 
 def test_match_detail_kinds(tmp_path):
     r = make(tmp_path)
-    d = R.match_detail(r, ["Vikrant", "Sundaram C", "Kavita Tamhne"])
+    d = R.match_detail(r, ["Vikrant", "Sundaram C", "Zubair CN"])
     assert d["Vikrant"][2] == "exact" and d["Sundaram C"][2] == "alias"
-    assert d["Kavita Tamhne"][2] == "fuzzy" and d["Kavita Tamhne"][1] >= 0.85
+    assert d["Zubair CN"] == ("Zubair C N", 1.0, "same")
 
 
 def test_arrange_order_and_joined_first(tmp_path):
@@ -194,18 +193,19 @@ def test_js_has_no_backslashes_in_new_code():
     assert "\\" not in ld.LIVE_JS and "\\" not in ld.LIVE_HEAD
 
 
-def test_initial_matches_full_surname_either_way(tmp_path):
+def test_an_initial_for_a_surname_is_only_a_suggestion(tmp_path):
     r = make(tmp_path, "group,communicator,name,role,aliases,listed\n3,Sundaram,Mukund U,member,,yes\n"
                        "3,Sundaram,Vasundhara A,member,,yes\n3,Sundaram,Mini Sandesh,member,,yes\n")
     m = R.match(r, ["Mukund Umang", "Vasundhara Ashwin", "Dr Mini", "Mukund Kumar"])
-    assert m == {"Mukund Umang": "Mukund U", "Vasundhara Ashwin": "Vasundhara A"}
+    assert m == {}
+    assert R.score("mukund umang", "mukund u") > R.score("mukund kumar", "mukund u")
 
 
-def test_initial_cannot_reuse_the_matched_word(tmp_path):
+def test_an_initial_cannot_reuse_the_matched_word(tmp_path):
     r = make(tmp_path, "group,communicator,name,role,aliases,listed\n,,Arvindh A,member,,yes\n"
                        ",,Girish Talwarkar,member,,yes\n")
-    m = R.match(r, ["Arvind Kohli", "Arvindh Ashwin", "Girish Talwrkar"])
-    assert m == {"Arvindh Ashwin": "Arvindh A", "Girish Talwrkar": "Girish Talwarkar"}
+    assert R.match(r, ["Arvind Kohli", "Arvindh Ashwin", "Girish Talwrkar"]) == {}
+    assert R.score("arvindh ashwin", "arvindh a") == 0.9 > R.score("arvind kohli", "arvindh a")
 
 
 def test_breakout_rename_matches_the_person_not_the_communicator(tmp_path):
@@ -221,7 +221,7 @@ def test_guest_with_similar_name_is_not_matched(tmp_path):
     assert R.match(r, ["01 Revathi K / Meera Pillai", "Revathi Ramsh / Meera Pillai"]) == {}
     assert R.match(r, ["Revathi R / Meera Pillai"]) == {"Revathi R / Meera Pillai": "Revathi R"}
     assert R.match(r, ["Revathi Ramesh / Meera Pillai"]) == {"Revathi Ramesh / Meera Pillai": "Revathi R"}
-    assert R.match(r, ["01 Revathi K"]) == {"01 Revathi K": "Revathi R"}  # ordinary names still match fuzzily
+    assert R.match(r, ["01 Revathi K"]) == {}  # an ordinary name must be the same too
 
 
 GUESTS = ["Meera Pillai / Asha Rao", "Meera Pillai/Asha Rao", "^01 Meera Pillai / Asha Rao",
@@ -240,8 +240,9 @@ def test_is_guest_name():
 def test_pronouns_and_with_do_not_make_a_listed_person_a_guest(tmp_path):
     r = make(tmp_path, "group,communicator,name,role,aliases,listed\n1,Cara,Ann Smith,member,,yes\n")
     names = ["Ann Smith (she/her)", "Ann Smith [he/him]", "Ann Smith she/her", "Ann Smith they/them/theirs",
-             "Ann Smith w/ iPad", "Ann Smith (she/her) / Asha Rao", "Ann Smith she/her / Asha Rao"]
+             "Ann Smith (she/her) / Asha Rao", "Ann Smith she/her / Asha Rao"]
     assert R.match(r, names) == {n: "Ann Smith" for n in names}
+    assert R.match(r, ["Ann Smith w/ iPad"]) == {} and not R.is_guest_name("Ann Smith w/ iPad")
     assert R.match_detail(r, ["Ann Smith (she/her) / Asha Rao"])["Ann Smith (she/her) / Asha Rao"][1] == 1.0
     assert R.match(r, ["Ann Smyth (she/her) / Asha Rao", "Ann Smyth / Asha Rao"]) == {}
 

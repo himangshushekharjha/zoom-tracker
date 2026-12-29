@@ -46,7 +46,7 @@ def file_of(root):
 
 def test_attended_counts_two_devices_once(tmp_path):
     save_list(tmp_path, *CLASS)
-    a = now(tmp_path, people("Asha Rao", "asha rao (iPad)", "Rao Asha") + [
+    a = now(tmp_path, people("Asha Rao", "asha rao (me)", "Rao Asha") + [
         {"name": "Ravi Kumar", "joined": False, "kind": "participant"}])
     assert a.attended == ["Asha Rao"]
     assert a.not_joined == ["Meena Iyer", "Ravi Kumar"]  # only seen in a breakout room is not joined
@@ -365,14 +365,14 @@ def test_exact_and_guest_names_need_no_fuzzy_matching(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rostermod, "score", slow)
     found = rostermod.match_detail(roster(tmp_path), ["Asha Rao", "Kumar Ravi", "MeenaIyer", "Some Guest / Ann"])
-    assert found == {"Asha Rao": ("Asha Rao", 1.0, "exact"), "Kumar Ravi": ("Ravi Kumar", 1.0, "fuzzy"),
-                     "MeenaIyer": ("Meena Iyer", 1.0, "fuzzy")}
+    assert found == {"Asha Rao": ("Asha Rao", 1.0, "exact"), "Kumar Ravi": ("Ravi Kumar", 1.0, "same"),
+                     "MeenaIyer": ("Meena Iyer", 1.0, "same")}
 
 
 def test_an_accepted_guest_is_not_lost_to_a_near_match(tmp_path):
-    """Only an exact name (or alias) is "on the class list"; "Ravi Kumar S" just looks like Ravi Kumar."""
+    """Only the same name (or an alias) is "on the class list"; "Ravi Kumar S" just looks like Ravi Kumar."""
     save_list(tmp_path, *CLASS)
-    assert now(tmp_path, people("Ravi Kumar S")).attended == ["Ravi Kumar"]
+    assert now(tmp_path, people("Ravi Kumar S")).attended == []
     choose(tmp_path, SEMINAR, "Ravi Kumar S / Asha", "guest")
     a = now(tmp_path, people("Ravi Kumar S"))
     assert a.attended == [] and a.guests == ["Ravi Kumar S"] and "Ravi Kumar" in a.not_joined
