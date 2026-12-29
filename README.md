@@ -67,16 +67,20 @@ One message at a time, the most serious first. It goes away by itself once solve
 | --- | --- |
 | The recording process is gone | Recording has stopped. Press Stop, then Start again. |
 | The list recorder gave up after its restarts | Names stopped being recorded at 19:40. Press Stop, then Start again. |
-| No complete list for 2 minutes | why: the meeting seems to have ended, Zoom is minimised, the list is closed or hides people, too few rows can be read, or Zoom is only slow ("Still trying") |
-| Chat stopped, or closed for 5 minutes | Chat is not being recorded. Open Chat in Zoom. |
+| No complete list for 2 minutes, and the last two readings failed | why: the meeting seems to have ended, Zoom is minimised, the list is closed or hides people, or far fewer rows can be read than Zoom counts (under 80 %, and at least 4 short) |
+| No complete list for 2 minutes, but only one reading failed | Zoom is slow to read. Still trying. (A chat or rooms message is shown instead.) |
 | A breakout room isn't expanded | Some breakout rooms are closed up. In the Breakout Rooms window, click the arrow next to each room. |
+| Chat closed for 5 minutes | Chat is not being recorded. Open Chat in Zoom. |
 | The numbers on the page are over 3 minutes old | Numbers are from 19:04. Recording goes on. |
+| The chat recorder gave up | Chat stopped recording at 19:40. Everything else is still recorded. |
 
 Five minutes before a stop time the page says "Stops at 21:30."
 
 A time of more than 3 minutes without a complete reading of the list is named at the top of the report and under the
 finished session ("Not recorded: 19:40-20:00.", with "the PC was asleep" when that was seen). It isn't counted as
-time present, and nobody is marked as having left because of it.
+time present, and nobody is marked as having left because of it. Someone first seen after it is shown as "Joined
+between 19:01 and 19:20", and not as late if the gap began in the first 10 minutes. Breakout rooms are only claimed
+when someone was seen in a room.
 
 ## Class list (roster)
 

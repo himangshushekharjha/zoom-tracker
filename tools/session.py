@@ -466,7 +466,7 @@ def _run(argv=None) -> int:
         print(f"removed stale {stop}")
     me = psutil.Process()
     session.runner_pid, session.runner_created = me.pid, me.create_time()
-    session.state, session.ended, session.gave_up = "recording", None, None
+    session.state, session.ended = "recording", None
     session.launched = datetime.now(timezone.utc).isoformat(timespec="seconds")
     store.save(data, session)
 
@@ -494,7 +494,7 @@ def _session(args, data, session, end, stop, log_dir, children, interrupted, sha
     if args.share:
         share.start(args, log_dir.parent, log_dir, interrupted)
     print(f"running until {end:%H:%M} {zone_label(end.tzinfo)}; stop with stop_session.ps1 or Ctrl+C")
-    ticked = time.time(), time.monotonic()
+    ticked, noted = (time.time(), time.monotonic()), set()
     while datetime.now(IST) < end:
         if interrupted.is_set():
             reason = "Ctrl+C"
@@ -504,7 +504,8 @@ def _session(args, data, session, end, stop, log_dir, children, interrupted, sha
             break
         supervise(children, lambda c: _spawn(c.cmd, c.log_path, Path(args.raw).parent), time.monotonic())
         for c in children:
-            if c.gave_up and c.name not in (session.gave_up or {}):
+            if c.gave_up and c.name not in noted:  # an earlier run's entry stays until this one has its own
+                noted.add(c.name)
                 session.gave_up = {**(session.gave_up or {}),
                                    c.name: datetime.now(timezone.utc).isoformat(timespec="seconds")}
                 _save(data, session)

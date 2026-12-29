@@ -18,7 +18,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import session  # noqa: E402
 import session_store as store  # noqa: E402
-from rawnames import good_read, meeting_only, meeting_rows, parse_rooms, person, read_times  # noqa: E402
+from rawnames import good_read, meeting_only, meeting_rows, parse_rooms, read_times  # noqa: E402
 from session_store import Session  # noqa: E402
 from timeutil import parse_until, zone  # noqa: E402
 
@@ -37,7 +37,8 @@ SLOW = "Zoom is slow to read. Still trying."
 MINIMISED = "Not recording: Zoom is minimised. Bring its window back; it can sit behind other windows."
 ENDED = "The meeting seems to have ended. Press Stop to get your report."
 HIDDEN = "Zoom's list is open but hides people. Clear its search box and open the 'Joined' section."
-HALF_READ = "Zoom shows {} people but only {} can be read. Make the Participants window taller."
+HALF_READ = ("Zoom shows {} people but only {} can be read. Clear its search box, or make the Participants window "
+             "taller.")
 LIST_GAVE_UP = "Names stopped being recorded at {}. Press Stop, then Start again."
 CHAT_GAVE_UP = "Chat stopped recording at {}. Everything else is still recorded."
 CHAT_CLOSED = "Chat is not being recorded. Open Chat in Zoom."
@@ -54,7 +55,8 @@ class Busy(RuntimeError):
 class _Tail:
     """What has been seen in a .jsonl that only grows; each look reads just the new whole lines."""
 
-    def __init__(self):
+    def __init__(self, since: datetime | None = None):
+        self.since = since     # when this run began: the people counts are its own
         self.offset = 0
         self.newest = None     # (time, record)
         self.before = None     # the one before it
@@ -71,7 +73,7 @@ class _Tail:
         except (ValueError, KeyError, TypeError):
             return
         self.before, self.newest = self.newest, (at, record)
-        if record.get("status") == "ok":
+        if record.get("status") == "ok" and (self.since is None or at >= self.since):
             if good_read(record):
                 self.last_good = (read_times(record)[1], record)
             expected, items = record.get("expected"), record.get("items")
@@ -84,17 +86,17 @@ class _Tail:
             self.highest = max(self.highest, self.count)
 
 
-_tails: dict[Path, _Tail] = {}
+_tails: dict[tuple, _Tail] = {}
 _tails_lock = threading.Lock()
 
 
-def _tail(path: Path) -> _Tail:
+def _tail(path: Path, since: datetime | None = None) -> _Tail:
     with _tails_lock:
-        tail = _tails.get(path) or _Tail()
+        tail = _tails.get((path, since)) or _Tail(since)
         try:
             with path.open("rb") as f:
                 if f.seek(0, 2) < tail.offset:  # not the file that was read before
-                    tail = _Tail()
+                    tail = _Tail(since)
                 f.seek(tail.offset)
                 new = f.read()
         except FileNotFoundError:
@@ -103,7 +105,7 @@ def _tail(path: Path) -> _Tail:
         for line in whole.splitlines():
             tail.take(line)
         tail.offset += len(whole)
-        _tails[path] = tail
+        _tails[path, since] = tail
         return tail
 
 
@@ -111,14 +113,17 @@ def health(session_dir: Path, started: datetime, now: datetime, tz=timezone.utc,
     """{"last_good", "alert", "tip"} from the recorder's files: at most one message, the most serious. An alert
     means names are not being recorded. Whether the runner lives is the caller's check. started = when this run
     of the recording began; gave_up = {part: when} from session.json."""
-    panel = _tail(session_dir / "panel.jsonl")
-    good = panel.last_good
-    gave_up = gave_up or {}
+    panel = _tail(session_dir / "panel.jsonl", started)
+    good = _tail(session_dir / "panel.jsonl").last_good
+    # what an earlier run of this session lost says nothing about now
+    gave_up = {part: at for part, at in (gave_up or {}).items() if datetime.fromisoformat(at) >= started}
     alert = tip = None
     if "record_raw" in gave_up:  # its last reading says nothing about now
         alert = LIST_GAVE_UP.format(_hhmm(gave_up["record_raw"], tz))
     elif (now - max(good[0] if good else started, started)).total_seconds() > ALERT_AFTER:
-        alert, tip = _why_not_read(panel.newest if panel.newest and panel.newest[0] >= started else None)
+        alert = _why_not_read(panel, started)
+        if not alert:  # slow: what can be fixed still gets said
+            tip = _to_fix(session_dir, started, now, gave_up) or SLOW
     if not alert and not tip:
         tip = _other_problem(session_dir, panel, started, now, tz, gave_up)
     return {"last_good": good[1]["ts"] if good else None, "alert": alert, "tip": tip}
@@ -130,30 +135,36 @@ def _hhmm(when, tz) -> str:
     return f"{when.astimezone(tz):%H:%M}"
 
 
-def _why_not_read(newest) -> tuple:
-    """(alert, tip) after two minutes without the whole list."""
-    record = newest[1] if newest else None
-    if record is None or good_read(record):  # the next one is still being read
-        return None, SLOW
+def _why_not_read(panel: _Tail, started: datetime) -> str | None:
+    """The reason, after two minutes without the list. Only when the last two reads both failed: one failed read
+    is normal, and on a slow PC the next one may take a minute."""
+    last = [r for r in (panel.before, panel.newest) if r and r[0] >= started]
+    if len(last) < 2 or any(good_read(record) for _, record in last):
+        return None
+    record = last[-1][1]
     status = record.get("status")
     if record.get("zoom") == "ended":
-        return ENDED, None
+        return ENDED
     if record.get("zoom") == "minimised":
-        return MINIMISED, None
+        return MINIMISED
     if status == "no_list":
-        return LIST_CLOSED, None
+        return LIST_CLOSED
     if status == "panel_collapsed":
-        return HIDDEN, None
+        return HIDDEN
     record = meeting_only(record)
     if status == "ok" and isinstance(record.get("expected"), int):
-        return HALF_READ.format(record["expected"], len({person(i) for i in record.get("items") or []})), None
-    return UNREADABLE, None
+        return HALF_READ.format(record["expected"], len(record.get("items") or []))
+    return UNREADABLE
 
 
-def _other_problem(session_dir: Path, panel: _Tail, started: datetime, now: datetime, tz, gave_up: dict):
-    """The message while the list is read well, or None."""
+def _to_fix(session_dir: Path, started: datetime, now: datetime, gave_up: dict) -> str | None:
+    """Breakout rooms closed up, then chat closed: what the user can put right."""
+    rooms = _tail(session_dir / "rooms.jsonl")
+    fresh = rooms.newest and (now - rooms.newest[0]).total_seconds() <= ROOMS_STALE_AFTER
+    if fresh and rooms.before and _closed_up(rooms.newest[1]) and _closed_up(rooms.before[1]):
+        return ROOMS_CLOSED
     if "record_chat" in gave_up:
-        return CHAT_GAVE_UP.format(_hhmm(gave_up["record_chat"], tz))
+        return None
     chat = _json(session_dir / "chat_state.json")
     try:
         if datetime.fromisoformat(chat["checked"]) >= started:
@@ -162,10 +173,13 @@ def _other_problem(session_dir: Path, panel: _Tail, started: datetime, now: date
                 return CHAT_CLOSED
     except (KeyError, TypeError, ValueError):
         pass
-    rooms = _tail(session_dir / "rooms.jsonl")
-    fresh = rooms.newest and (now - rooms.newest[0]).total_seconds() <= ROOMS_STALE_AFTER
-    if fresh and rooms.before and _closed_up(rooms.newest[1]) and _closed_up(rooms.before[1]):
-        return ROOMS_CLOSED
+    return None
+
+
+def _other_problem(session_dir: Path, panel: _Tail, started: datetime, now: datetime, tz, gave_up: dict):
+    """The message while the list is read well, or None."""
+    if said := _to_fix(session_dir, started, now, gave_up):
+        return said
     try:
         updated = datetime.fromisoformat(_json(session_dir / "live.json")["updated"])
         # numbers from before a break get the same few minutes to be replaced
@@ -174,8 +188,12 @@ def _other_problem(session_dir: Path, panel: _Tail, started: datetime, now: date
     except (KeyError, TypeError, ValueError):
         pass
     if panel.count < panel.highest / 2:
-        if not fresh or rooms.newest[1].get("status") == "window_closed":
+        rooms = _tail(session_dir / "rooms.jsonl").newest
+        if (not rooms or (now - rooms[0]).total_seconds() > ROOMS_STALE_AFTER
+                or rooms[1].get("status") == "window_closed"):
             return BREAKOUT_TIP
+    if "record_chat" in gave_up:
+        return CHAT_GAVE_UP.format(_hhmm(gave_up["record_chat"], tz))
     return None
 
 
@@ -206,13 +224,13 @@ def _stops_soon(until: str | None, began: datetime, now: datetime) -> str | None
     return None
 
 
-def gave_up_lines(gave_up: dict | None, tz) -> list:
+def gave_up_lines(gave_up: dict | None, tz, rest_recorded: bool = True) -> list:
     """What a finished recording says about the parts that gave up. The live page part loses nothing."""
     gave_up, said = gave_up or {}, []
     if "record_raw" in gave_up:
         said.append(f"The Participants list stopped recording at {_hhmm(gave_up['record_raw'], tz)}.")
     if "record_chat" in gave_up:
-        rest = "" if said else " Everything else was recorded."
+        rest = " Everything else was recorded." if rest_recorded and not said else ""
         said.append(f"Chat stopped recording at {_hhmm(gave_up['record_chat'], tz)}.{rest}")
     return said
 
@@ -313,7 +331,7 @@ class Recorder:
 
     def _carry_on(self, s: Session, until: str | None, now: datetime) -> Session:
         before = replace(s)
-        s.state, s.ended, s.until, s.gave_up = "recording", None, until, None
+        s.state, s.ended, s.until = "recording", None, until
         s.runner_pid = s.runner_created = None  # the dead one's: the new runner is waited for
         s.launched = now.astimezone(timezone.utc).isoformat(timespec="seconds")
         store.save(self.root, s)

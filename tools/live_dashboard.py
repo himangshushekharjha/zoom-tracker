@@ -30,7 +30,7 @@ HAND_GAP_S = 10.0       # s: a raised hand missing from one read for this long i
 ANSWER_S = 120.0        # s: a hand is answered if its owner speaks by then; unanswered once up this long
 
 
-from rawnames import (GAP_OVER, ROLE_RE, STATUS_RE, good_read, host_row, meeting_only, meeting_rows,  # noqa: E402,F401
+from rawnames import (ROLE_RE, STATUS_RE, good_read, host_row, meeting_only, meeting_rows,  # noqa: E402,F401
                       not_recorded, parse_rooms, person, read_complete)
 import attendance  # noqa: E402
 import roster as rostermod  # noqa: E402
@@ -146,15 +146,15 @@ def session_times(raw_dir: Path) -> dict:
         return {}
 
 
-def slots(records, cap):
-    """(record, the seconds it speaks for). A read before a gap speaks only for its own minute, so that time not
-    recorded isn't counted as present."""
+def slots(records, cap, gaps=()):
+    """(record, the seconds it speaks for). A read before a gap (as not_recorded found them) speaks only for its
+    own minute, so that time not recorded isn't counted as present."""
     for i, r in enumerate(records):
-        nxt = records[i + 1]["_ts"] if i + 1 < len(records) else None
-        if nxt is None or (nxt - r["_ts"]).total_seconds() > GAP_OVER:
-            yield r, min(cap, 60)
-        else:
-            yield r, min((nxt - r["_ts"]).total_seconds(), cap)
+        nxt = records[i + 1]["_ts"] if i + 1 < len(records) else r["_ts"] + timedelta(seconds=min(cap, 60))
+        seconds = min((nxt - r["_ts"]).total_seconds(), cap)
+        if any(r["_ts"] <= a < nxt for a, _ in gaps):
+            seconds = min(seconds, 60)
+        yield r, seconds
 
 
 def room_label(name: str) -> str:
@@ -243,17 +243,19 @@ def breakout_events(away_ts, rooms_reads, reads, norm, existing_leaves=(), gap_s
     return sorted(out, key=lambda e: e[0])
 
 
-def detect_breakout(away_ts, series, panel_all, end_ts, drop_frac=0.5, gap_s=120.0):
+def detect_breakout(away_ts, series, panel_all, end_ts, rooms_reads=(), drop_frac=0.5, gap_s=120.0):
     """(start, end) of the breakout window for the final report, or None.
     Uses the existing away-read detection first. Otherwise: two consecutive complete reads more than gap_s apart where
     the head-count fell by more than drop_frac, with unreadable-list records in between (the observer left the main
-    room) - the window starts at the first such record. series = [(ts, count)] of complete reads."""
+    room) and someone was seen in a room (joined, not only assigned) since: a closed list looks the same. The window
+    starts at the first such record. series = [(ts, count)] of complete reads; rooms_reads = [(ts, rooms)]."""
     if away_ts:
         return away_ts[0], away_ts[-1]
     for (ta, na), (tb, nb) in zip(series, series[1:]):
         if (tb - ta).total_seconds() > gap_s and nb < na * (1 - drop_frac):
             lost = [r["_ts"] for r in panel_all if ta < r["_ts"] < tb and r.get("status") != "ok"]
-            if lost:
+            if lost and any(m.get("joined", True) for t, rm in rooms_reads if t > ta
+                            for room in rm for m in room["members"]):
                 return min(lost), max(end_ts, tb)
     return None
 
@@ -907,7 +909,7 @@ JL_CHIPS = (("all", "All"), ("early", "Left early"), ("late", "Joined late"), ("
 
 
 def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of, fmt_t, grace_s=180.0,
-               not_read=(), before_gap=None) -> dict:
+               not_read=(), before_gap=None, after_gap=None) -> dict:
     """The 'Joins & leaves' model from merged people: rows with status early | late | inout | stay | in, chip counts
     and the default chip. last_seen(person) = latest sighting in the main list or a breakout room; end = last complete
     list read of the session. Left early = last seen more than grace_s before `end`."""
@@ -919,6 +921,9 @@ def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of,
         gaps = count_gaps(p.get("spans", []), breakout, not_read=not_read)
         seen = max(p["last"], last_seen(p) or p["last"])
         after = room = False
+        hole = (after_gap or {}).get(p["first"])  # when the gap before their first sighting began
+        came = f"between {fmt_t(hole)} and {fmt_t(p['first'])}" if hole else fmt_t(p["first"])
+        late = p["first"] > late_cut and not (hole and hole <= late_cut)
         # the session ended (or the page was built) while breakout rooms were still open: people who vanished when
         # the rooms opened are in a room the recorder cannot see, not gone
         open_end = bool(breakout and end and (end - breakout[1]).total_seconds() <= grace_s)
@@ -929,17 +934,18 @@ def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of,
         elif end and p["present"] > 0 and (end - seen).total_seconds() > grace_s:
             after = bool(breakout and breakout[0] <= seen <= breakout[1] + timedelta(seconds=grace_s))
             st, text = "early", ""
-        elif p["first"] > late_cut:
-            st, text = "late", "Joined late"
+        elif late:
+            st, text = "late", f"Joined {came}" if hole else "Joined late"
         elif gaps >= 2:
             st, text = "inout", f"In and out · {gaps} gaps"
         elif not final and p["key"] in in_now:
             st, text = "in", "In the meeting"
         else:
-            st, text = "stay", "Stayed"
+            st, text = "stay", f"Joined {came}" if hole else "Stayed"
         gone = (before_gap or {}).get(seen)
         rows.append(dict(p=p, name=p["name"], kind=p["kind"], group=group_of(p), first=p["first"], last=seen,
                          present=p["present"], gaps=gaps, status=st, text=text, after=after, room=room,
+                         came=came, hole=bool(hole),
                          left=f"between {fmt_t(seen)} and {fmt_t(gone)}" if gone else fmt_t(seen)))
         if st == "early":
             rows[-1]["text"] = f"Left early · left {rows[-1]['left']}" + (" (after breakouts)" if after else "")
@@ -1342,11 +1348,13 @@ def table_rows(people, gm, jl, in_now, final, waits, cam_now, detail_of, fmt_t, 
         elif j and j["status"] == "early":
             status, warn = f"Left {j.get('left') or fmt_t(j['last'])}" + (" · after breakouts" if j.get("after") else ""), True
         elif j and j["status"] == "late":
-            status = f"Joined {fmt_t(j['first'])}"
+            status = f"Joined {j.get('came') or fmt_t(j['first'])}"
         elif j and j["status"] == "inout":
             status = "In and out"
         elif j and j.get("room"):
             status = "In a breakout room"
+        elif j and j.get("hole"):
+            status = f"Joined {j['came']}"
         first = p["first"]
         last = j["last"] if j else p["last"]
         rows.append(dict(
@@ -1570,6 +1578,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     started = max(since, meta["started"]) if meta.get("started") else None
     rec_gaps, not_recorded_lines = not_recorded([r for r in panel_all if r["_ts"] >= since], started, meta.get("ended"),
                                             meta.get("slept"), tz)
+    after_gap = {b: a for a, b in rec_gaps}  # first read after a gap -> when the gap began
     # "joined late" is measured from when the list was first read, if that was after `since`
     rec_start = min((r["_ts"] for r in panel_all if r["_ts"] >= since and good_read(r)), default=since)
     late_base = max(since, rec_start)
@@ -1619,7 +1628,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     def display(key):
         return min(variants[key], key=lambda v: (len(v) - len(SYM_STRIP_RE.sub("", v)), v))
 
-    for r, dur in slots(full, MAX_PANEL_SLOT):
+    for r, dur in slots(full, MAX_PANEL_SLOT, rec_gaps):
         end = r["_ts"] + timedelta(seconds=dur)
         by_key = defaultdict(list)
         for item in r["items"]:
@@ -1667,7 +1676,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                 if x.startswith("Reaction:"):
                     react_iv[(ident_key(person(t)), x[9:].strip())].append((a, b))
 
-    for r, dur in slots(panel, MAX_PANEL_SLOT):  # partial reads still prove a hand/reaction
+    for r, dur in slots(panel, MAX_PANEL_SLOT, rec_gaps):  # partial reads still prove a hand/reaction
         scan(r["items"], r["_ts"], r["_ts"] + timedelta(seconds=dur))
     for r, dur in slots(tiles, MAX_TILE_SLOT):
         scan(r["tiles"], r["_ts"], r["_ts"] + timedelta(seconds=dur))
@@ -1847,6 +1856,11 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                 if mem.get("joined", True) and chat_key(mem["name"]):
                     add_span(room_spans[chat_key(mem["name"])][room["room"]], t, end, bridge=90)
 
+    for t, k, n in events:
+        if k in ("join", "rejoin") and t in after_gap:
+            move_label[(n, t)] = (f"{EV_TXT[k][1]} between {after_gap[t].astimezone(tz):%H:%M} and "
+                                  f"{t.astimezone(tz):%H:%M}")
+
     def leave_label(name, t):
         """'→ Room N' when seen in a room afterwards, 'left Zoom' when absent from expanded rooms reads within 10 min after, else generic."""
         if (name, t) in move_label:
@@ -1877,7 +1891,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         if not evs:
             return "<span class=none>none</span>"
         return "".join(f"<span class=chip>{EV_TXT[k][0]} "
-                       f"{(leave_label(name, t) if k == 'leave' else EV_TXT[k][1]).split(' (')[0]} "
+                       f"{(leave_label(name, t) if k == 'leave' else move_label.get((name, t), EV_TXT[k][1])).split(' (')[0]} "
                        f"<em>{fmt_t(t)}</em></span>" for t, k, name in evs)
 
     def room_chips(names):
@@ -1938,7 +1952,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
             tags.append("partly")
         if s["present"] and s["camera"] == 0:
             tags.append("never")
-        if s["first"] and s["first"] > late_cut:
+        # first seen after a gap that began early: they may have been there in time
+        if s["first"] and s["first"] > late_cut and not (s["first"] in after_gap and after_gap[s["first"]] <= late_cut):
             tags.append("late")
         if s["last"] and last_full_ts and (last_full_ts - s["last"]).total_seconds() > 180:
             tags.append("early")
@@ -2140,7 +2155,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     if gm and places:  # breakout-room membership overrides the roster group for this session
         gm = apply_breakouts(gm, people, places, place_meta)
     last_ts = full[-1]["_ts"] if full else since
-    breakout = detect_breakout(away_ts, [(t, n) for t, n, _ in series], panel_all, last_ts)
+    breakout = detect_breakout(away_ts, [(t, n) for t, n, _ in series], panel_all, last_ts, rooms_reads)
     main_end = breakout[0] if breakout else last_ts
     main_series = [(t, n) for t, n, _ in series if not (breakout and breakout[0] <= t <= breakout[1])]
     peak_m = max(main_series, key=lambda x: x[1]) if main_series else None
@@ -2192,7 +2207,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                    default=None)
 
     jl = join_leave(people, late_base, breakout, in_now, final, last_seen, last_full_ts, group_text, fmt_t,
-                    not_read=rec_gaps, before_gap=before_gap)
+                    not_read=rec_gaps, before_gap=before_gap, after_gap=after_gap)
 
     rows = table_rows(people, gm, jl, in_now, final, {k: w for k, (_, w) in waits.items()}, cam_now_p,
                       lambda q: details(q["primary"], q["stats"], q["zoom"]), fmt_t, found)
@@ -2268,7 +2283,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         export["groups"] = gm
         export["chat"] = [[cell(g["name"]), tm, cell(tx)] for _, g in sorted(chats.items(), key=lambda kv: kv[1]["sort"])
                           for tm, tx in g["msgs"]]
-        export["events"] = [[fmt_s(t), cell(n), leave_label(n, t) if k == "leave" else EV_TXT[k][1]]
+        export["events"] = [[fmt_s(t), cell(n), leave_label(n, t) if k == "leave" else move_label.get((n, t), EV_TXT[k][1])]
                             for t, k, n in events]
         if final:
             export["summary_html"] = (

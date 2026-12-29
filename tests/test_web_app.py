@@ -621,7 +621,7 @@ def test_a_finished_row_says_what_was_not_recorded(app):
     s, out = stopped_session(app, utc_offset_min=330, gave_up={"record_chat": "2026-01-07T14:10:00+00:00"})
     (out / "live.json").write_text(json.dumps({"not_recorded": ["Not recorded: 19:40-20:00."]}), encoding="utf-8")
     assert app.get("/api/sessions").json["sessions"][0]["notes"] == [
-        "Not recorded: 19:40-20:00.", "Chat stopped recording at 19:40. Everything else was recorded."]
+        "Not recorded: 19:40-20:00.", "Chat stopped recording at 19:40."]
 
 
 @pytest.mark.parametrize("gave_up,notes", [

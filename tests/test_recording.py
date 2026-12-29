@@ -335,16 +335,16 @@ def test_an_unreadable_session_is_not_taken_as_idle(data, recorders, monkeypatch
 
 @pytest.mark.parametrize("age,alert", [(119, False), (121, True)])
 def test_alert_after_two_minutes(tmp_path, age, alert):
-    jl(tmp_path / "panel.jsonl", [read_at(age), read_at(1, "no_list")])
+    jl(tmp_path / "panel.jsonl", [read_at(age), read_at(2, "no_list"), read_at(1, "no_list")])
     got = recording.health(tmp_path, NOW - timedelta(hours=1), NOW)
     assert got["last_good"] == read_at(age)["ts"]
     assert got["alert"] == (CLOSED if alert else None)
 
 
 @pytest.mark.parametrize("records,alert", [
-    ([read_at(300), read_at(5, "panel_collapsed")], HIDDEN),
-    ([read_at(300), read_at(5, "error")], UNREADABLE),
-    ([read_at(300), read_at(5, "something new")], UNREADABLE),
+    ([read_at(300), read_at(9, "panel_collapsed"), read_at(5, "panel_collapsed")], HIDDEN),
+    ([read_at(300), read_at(9, "error"), read_at(5, "error")], UNREADABLE),
+    ([read_at(300), read_at(9, "something new"), read_at(5, "something new")], UNREADABLE),
 ])
 def test_alert_says_what_is_wrong(tmp_path, records, alert):
     jl(tmp_path / "panel.jsonl", records)
@@ -672,7 +672,7 @@ def test_start_carries_on_a_session_that_has_just_ended(data, recorders):
     old = ended_session(data, timedelta(minutes=10))
     rec = recorders()
     s = rec.start("Demo Seminar", None)
-    assert (s.id, s.started, s.ended, s.gave_up) == (old.id, old.started, None, None)
+    assert (s.id, s.started, s.ended, s.gave_up) == (old.id, old.started, None, old.gave_up)
     wait_until(lambda: len(readings(data, s.id)) == 2)
     rec.stop(s.id)
     wait_until(lambda: state(data, s.id) == "done")

@@ -78,7 +78,7 @@ def test_incomplete_reads_are_not_complete():
     assert ld.read_complete(ok)
     assert not ld.read_complete(dict(ok, expected=None))            # header not parsed
     assert not ld.read_complete(dict(ok, expected=20))              # fewer rows than expected
-    assert not ld.read_complete(dict(ok, partial=True))
+    assert ld.read_complete(dict(ok, partial=True))       # the old, stricter mark: the rows decide
     assert ld.read_complete(dict(status="ok", items=["a"]))         # old record without the key
 
 

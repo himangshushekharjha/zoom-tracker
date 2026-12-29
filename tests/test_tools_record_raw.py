@@ -46,7 +46,8 @@ def test_classify_panel():
     assert c(None, 5, 5) == "ok"
     assert c(100, 98, 20) == "ok"            # within tolerance of 3
     assert c(100, 97, 20) == "ok"
-    assert c(100, 96, 20) == "partial"
+    assert c(100, 96, 20) == "ok"
+    assert c(100, 79, 20) == "partial"
     assert c(110, 2, 2) == "panel_collapsed"
     assert c(10, 3, 3) == "panel_collapsed"
     assert c(9, 3, 3) == "partial"           # below the collapsed threshold of 10

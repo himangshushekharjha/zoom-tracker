@@ -48,15 +48,21 @@ def meeting_rows(items):
     return [i for i in items if in_meeting(i)], joined, collapsed
 
 
+def far_fewer(rows: int, expected: int) -> bool:
+    """Far fewer rows than the header count: under 80 % of it and at least 4 short."""
+    return rows < 0.8 * expected and expected - rows >= 4
+
+
 def read_complete(r) -> bool:
-    """A panel read counts as a complete list only with a parsed header count and (nearly) all rows read.
-    Records without an `expected` key at all (older recordings) are taken as complete."""
-    if r.get("partial"):
+    """A panel read counts as the list only with a parsed header count and not far fewer rows than it. The rows
+    are counted, not names, and a recording's older, stricter "partial" mark is not used.
+    Records without an `expected` key at all (older recordings) are taken as complete unless marked partial."""
+    if r.get("collapsed"):
         return False
     if "expected" not in r:
-        return True
+        return not r.get("partial")
     exp = r["expected"]
-    return bool(exp) and len(r.get("items") or []) >= exp - 3
+    return bool(exp) and not far_fewer(len(r.get("items") or []), exp)
 
 
 def meeting_only(r) -> dict:
@@ -70,8 +76,8 @@ def meeting_only(r) -> dict:
         return r
     r = {**r, "items": rows}
     if joined is not None:
-        r["expected"] = joined
-        r["partial"] = collapsed or len(rows) < joined - 3
+        r["expected"], r["collapsed"] = joined, collapsed
+        r["partial"] = collapsed or far_fewer(len(rows), joined)
     return r
 
 
@@ -106,8 +112,10 @@ def not_recorded(records, start, end, slept, tz) -> tuple[list, list]:
     def hhmm(t):
         return f"{t.astimezone(tz):%H:%M}"
 
-    def asleep(a, b):
-        return any(datetime.fromisoformat(x) < b and datetime.fromisoformat(y) > a for x, y in slept or ())
+    def asleep(a, b):  # for most of the gap: a short sleep doesn't explain a long one
+        covered = sum(max(0.0, (min(b, datetime.fromisoformat(y)) - max(a, datetime.fromisoformat(x))).total_seconds())
+                      for x, y in slept or ())
+        return covered > (b - a).total_seconds() / 2
 
     said = []
     if gaps:

@@ -128,10 +128,12 @@ def test_detect_breakout_from_gap_with_unreadable_records():
     series = [(T0, 80), (T0 + timedelta(minutes=2), 79), (T0 + timedelta(minutes=14), 25)]
     panel = [{"_ts": T0 + timedelta(minutes=3), "status": "no_list"}, {"_ts": T0 + timedelta(minutes=5), "status": "no_list"}]
     end = T0 + timedelta(minutes=20)
-    assert ld.detect_breakout([], series, panel, end) == (T0 + timedelta(minutes=3), end)
-    assert ld.detect_breakout([], series, [], end) is None  # no unreadable records: not a breakout
+    rooms = [(T0 + timedelta(minutes=6), [{"room": "Group 1", "members": [{"name": "Ann", "joined": True}]}])]
+    assert ld.detect_breakout([], series, panel, end, rooms) == (T0 + timedelta(minutes=3), end)
+    assert ld.detect_breakout([], series, panel, end) is None  # nobody seen in a room: the list was just closed
+    assert ld.detect_breakout([], series, [], end, rooms) is None  # no unreadable records: not a breakout
     assert ld.detect_breakout([T0, T0 + timedelta(seconds=30)], series, panel, end) == (T0, T0 + timedelta(seconds=30))
-    assert ld.detect_breakout([], series[:2], panel, end) is None
+    assert ld.detect_breakout([], series[:2], panel, end, rooms) is None
 
 
 def test_final_excel_sheets_follow_up_and_timeline_words(raw, roster):

@@ -531,7 +531,7 @@ def test_the_command_line_carries_on_a_session_that_has_just_ended(runner, tmp_p
     done = only_session(data)
     assert (done.id, done.started, done.state) == (s.id, s.started, "done")
     during = seen(data, s.id, "raw")["session"]
-    assert during["ended"] is None and during["gave_up"] is None and during["until"] == "23:59"
+    assert during["ended"] is None and during["gave_up"] == s.gave_up and during["until"] == "23:59"
     assert during["launched"] > s.ended[:10]
 
 

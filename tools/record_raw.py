@@ -26,7 +26,7 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rawnames import good_read, in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
+from rawnames import far_fewer, in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
 from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
@@ -87,12 +87,13 @@ def read_panel(windows, scroll: bool = True) -> dict:
                     best = got
                 joined = meeting_rows(best)[1]  # now that the heading has been seen
                 expected = total if joined is None else joined
-                if classify_panel(expected, len(_unique(best)), len(_unique(best))) != "partial":
+                found = len(_unique(best))  # try again while anyone seems missed
+                if not expected or found >= expected - 3 or (expected >= 10 and found <= 3):
                     break
             items = best
         _, joined, collapsed = meeting_rows(items)
         expected = total if joined is None else joined
-        state = classify_panel(expected, len(_unique(items)), len({_person(i) for i in items}))
+        state = classify_panel(expected, len(meeting_rows(items)[0]), len({_person(i) for i in items}))
         if collapsed:
             state = "panel_collapsed"
         return {"status": "panel_collapsed" if state == "panel_collapsed" else "ok", "partial": state == "partial",
@@ -135,11 +136,12 @@ def _row_key(item: str):
 MAX_ATTEMPTS = 3  # first pass + 2 immediate retries
 
 
-def classify_panel(expected, unique: int, visible: int) -> str:
-    """'panel_collapsed' (list filtered/collapsed), 'partial' (missed > 3 people) or 'ok'."""
+def classify_panel(expected, rows: int, visible: int) -> str:
+    """'panel_collapsed' (list filtered/collapsed), 'partial' (far fewer rows than the header count) or 'ok'.
+    Rows, not names: two people or devices with one name are two rows."""
     if expected and expected >= 10 and visible <= 3:
         return "panel_collapsed"
-    if expected and unique < expected - 3:
+    if expected and far_fewer(rows, expected):
         return "partial"
     return "ok"
 
@@ -307,7 +309,7 @@ def panel_step(out_dir: Path, verbose: bool, last_status):
         panel = read_panel(windows)
     except Exception as e:
         panel = {"status": "error", "error": f"{type(e).__name__}: {e}", "items": []}
-    if not good_read(panel):
+    if not panel.get("items"):  # a list that was found says more than the window titles
         try:
             if why := window_problem(windows or zoom_windows()):
                 panel["zoom"] = why

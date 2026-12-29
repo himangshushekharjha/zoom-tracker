@@ -28,6 +28,11 @@ def bad(ago, status="no_list", **more):
     return read(ago, status, 0, None, **more)
 
 
+def twice(record):
+    """The same read again a moment later: a reason needs two."""
+    return [{**record, "ts": (datetime.fromisoformat(record["ts"]) - timedelta(seconds=1)).isoformat()}, record]
+
+
 def health(folder, panel, rooms=None, chat=None, live=None, started=STARTED, now=NOW, **more):
     jl(folder / "panel.jsonl", panel)
     if rooms is not None:
@@ -94,9 +99,9 @@ def test_stopped_is_only_for_a_dead_runner(data):
      "Not recording: Zoom is minimised. Bring its window back; it can sit behind other windows."),
 ])
 def test_the_alert_gives_the_real_reason(tmp_path, record, alert):
-    assert said(health(tmp_path, [read(125), record])) == (alert, None)
+    assert said(health(tmp_path, [read(125), *twice(record)])) == (alert, None)
     recording._tails.clear()
-    assert said(health(tmp_path, [read(100), record])) == (None, None)
+    assert said(health(tmp_path, [read(100), *twice(record)])) == (None, None)
 
 
 def test_a_closed_joined_section_counts_as_a_hidden_list():
@@ -125,7 +130,7 @@ def test_the_recorder_sees_why_the_list_is_gone(monkeypatch, titles, iconic, rea
 
 @pytest.mark.parametrize("panel,looked", [
     ({"status": "no_list", "items": []}, True),
-    ({"status": "ok", "partial": True, "items": ["Ann"], "expected": 40}, True),
+    ({"status": "ok", "partial": True, "items": ["Ann"], "expected": 40}, False),
     ({"status": "ok", "items": ["Ann"], "expected": 1}, False),
 ])
 def test_the_window_is_looked_at_only_when_the_read_failed(tmp_path, monkeypatch, panel, looked):
@@ -142,7 +147,8 @@ def test_the_window_is_looked_at_only_when_the_read_failed(tmp_path, monkeypatch
 def test_a_half_read_list_is_said_after_two_minutes(tmp_path):
     reads = [read(200)] + [read(ago, rows=5, expected=81) for ago in range(180, 0, -30)]
     assert said(health(tmp_path, reads)) == (
-        "Zoom shows 81 people but only 5 can be read. Make the Participants window taller.", None)
+        "Zoom shows 81 people but only 5 can be read. Clear its search box, or make the Participants window taller.",
+        None)
     recording._tails.clear()
     assert said(health(tmp_path, [read(100), read(5, rows=5, expected=81)])) == (None, None)
 
@@ -211,16 +217,16 @@ def test_one_message_at_a_time_most_serious_first(tmp_path):
     iso = (NOW - timedelta(seconds=900)).isoformat()
     everything = dict(chat={"closed_since": iso, "checked": NOW.isoformat()}, live=900,
                       rooms=[rooms(35, []), rooms(5, [])])
-    closed = health(tmp_path, [read(130), bad(5)], **everything)
+    closed = health(tmp_path, [read(130), *twice(bad(5))], **everything)
     assert closed["alert"].endswith("Open it in Zoom.") and closed["tip"] is None
     recording._tails.clear()
-    assert said(health(tmp_path, [read(130)], **everything)) == (None, SLOW)
-    recording._tails.clear()
-    assert said(health(tmp_path, [read(5)], **everything)) == (None, CHAT)
-    del everything["chat"]
-    (tmp_path / "chat_state.json").unlink()
+    assert said(health(tmp_path, [read(130)], **everything)) == (None, CLOSED_UP)
     recording._tails.clear()
     assert said(health(tmp_path, [read(5)], **everything)) == (None, CLOSED_UP)
+    del everything["rooms"]
+    (tmp_path / "rooms.jsonl").unlink()
+    recording._tails.clear()
+    assert said(health(tmp_path, [read(5)], **everything)) == (None, CHAT)
 
 
 # 9b. the warning before the stop time --------------------------------------------------------------------
@@ -281,10 +287,3 @@ def test_closing_the_chat_later_is_noticed_without_a_pass(tmp_path, monkeypatch)
 def test_one_missed_look_does_not_scroll_the_chat_again(tmp_path, monkeypatch):
     passes, _ = chat_run(tmp_path, monkeypatch, lambda t: not 100 <= t < 115, 500)
     assert len(passes) == 2
-
-
-def test_the_half_read_message_counts_each_name_once(tmp_path):
-    record = read(5, rows=40, expected=44, partial=True)
-    record["items"] += ["Person 0"] * 4
-    got = health(tmp_path, [read(200), record])
-    assert got["alert"].startswith("Zoom shows 44 people but only 40 can be read.")

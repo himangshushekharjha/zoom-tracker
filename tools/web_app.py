@@ -182,7 +182,7 @@ def _notes(app, s) -> list:
         lines = kept[1]
     except (OSError, ValueError, AttributeError, TypeError):
         lines = []
-    return lines + recording.gave_up_lines(s.gave_up, zone(s.utc_offset_min))
+    return lines + recording.gave_up_lines(s.gave_up, zone(s.utc_offset_min), rest_recorded=not lines)
 
 
 def get_state(app, query, body):
