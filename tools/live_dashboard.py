@@ -91,7 +91,7 @@ def symbol_kind(*names, roles=None) -> str:
     """Role from the Zoom-name symbol rule; the strongest across a person's names wins."""
     roles = DEFAULT_ROLES if roles is None else roles
     # "Guest / Inviter" names are guests whatever symbol they copied
-    kinds = [roles.get(lead_symbol(n), "participant") if "/" not in n else "participant" for n in names if n]
+    kinds = ["participant" if rostermod.is_guest_name(n) else roles.get(lead_symbol(n), "participant") for n in names if n]
     return max(kinds, key=KIND_RANK.__getitem__, default="participant")
 
 
@@ -1577,7 +1577,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     hand_up_now = {display(k) for k in hand_up_now}
     # guests are named "Guest / Inviter"; a symbol they copy (e.g. "^") must neither make them team nor skew
     # what that symbol means for everyone else
-    person_sym = {k: "" if any("/" in v for v in vs) else next((x for x in (lead_symbol(v) for v in sorted(vs)) if x), "")
+    person_sym = {k: "" if any(rostermod.is_guest_name(v) for v in vs) else next((x for x in (lead_symbol(v) for v in sorted(vs)) if x), "")
                   for k, vs in variants.items()}
     roles = infer_symbol_roles(person_sym.values())
     for k, s in stats.items():

@@ -563,3 +563,17 @@ def test_chat_past_midnight_keeps_its_order(raw):
     assert [r[0] for r in rows] == pytest.approx(
         [serial(2026, 11, 4, 22, 50), serial(2026, 11, 4, 23, 55), serial(2026, 11, 5, 0, 10)])
     assert [r[0] for r in export["chat"]] == ["Ann", "Bob", "Zed"]
+
+
+def test_pronouns_in_a_name_keep_the_listed_group_and_symbol(tmp_path):
+    (tmp_path / "r.csv").write_text("group,communicator,name,role,aliases,listed\n3,Cara,Ann Smith,member,,yes\n",
+                                    encoding="utf-8")
+    items = ["Ann Smith (she/her), Video on", "% Bo Lee he/him, Video on"]
+    jl(tmp_path / "panel.jsonl", [{"ts": ts(i * 30), "status": "ok", "items": items, "expected": 2} for i in range(3)])
+    export = {}
+    ld.build(tmp_path, SINCE, final=True, export=export, roster=ld.rostermod.load_roster(tmp_path / "r.csv"),
+             seminar="Demo Seminar")
+    head = export["people_header"]
+    rows = {r[0]: r for r in export["people"]}
+    assert rows["Ann Smith (she/her)"][head.index("group")] == "3"
+    assert {p["name"]: p["kind"] for p in export["zoom_people"]}["% Bo Lee he/him"] == "host"

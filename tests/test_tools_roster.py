@@ -222,3 +222,39 @@ def test_guest_with_similar_name_is_not_matched(tmp_path):
     assert R.match(r, ["Revathi R / Meera Pillai"]) == {"Revathi R / Meera Pillai": "Revathi R"}
     assert R.match(r, ["Revathi Ramesh / Meera Pillai"]) == {"Revathi Ramesh / Meera Pillai": "Revathi R"}
     assert R.match(r, ["01 Revathi K"]) == {"01 Revathi K": "Revathi R"}  # ordinary names still match fuzzily
+
+
+GUESTS = ["Meera Pillai / Asha Rao", "Meera Pillai/Asha Rao", "^01 Meera Pillai / Asha Rao",
+          "Meera Pillai (she/her) / Asha Rao", "Meera Pillai she/her / Asha Rao", "Meera W/Asha Rao",
+          "Andrew/Asha Rao"]
+NOT_GUESTS = ["Ann Smith (she/her)", "Ann Smith [he/him]", "Ann Smith {they/them}", "Ann Smith she/her",
+              "Ann Smith She/Her (Host)", "Ann Smith they/them/theirs", "Ann Smith w/ iPad", "Ann Smith W/ iPad",
+              "Ann Smith w/iPad", "Ann Smith /", "/ Ann Smith", "^ / Ann Smith", "Ann Smith (HR / Ops)", "Ann Smith"]
+
+
+def test_is_guest_name():
+    assert [n for n in GUESTS if not R.is_guest_name(n)] == []
+    assert [n for n in NOT_GUESTS if R.is_guest_name(n)] == []
+
+
+def test_pronouns_and_with_do_not_make_a_listed_person_a_guest(tmp_path):
+    r = make(tmp_path, "group,communicator,name,role,aliases,listed\n1,Cara,Ann Smith,member,,yes\n")
+    names = ["Ann Smith (she/her)", "Ann Smith [he/him]", "Ann Smith she/her", "Ann Smith they/them/theirs",
+             "Ann Smith w/ iPad", "Ann Smith (she/her) / Asha Rao", "Ann Smith she/her / Asha Rao"]
+    assert R.match(r, names) == {n: "Ann Smith" for n in names}
+    assert R.match_detail(r, ["Ann Smith (she/her) / Asha Rao"])["Ann Smith (she/her) / Asha Rao"][1] == 1.0
+    assert R.match(r, ["Ann Smyth (she/her) / Asha Rao", "Ann Smyth / Asha Rao"]) == {}
+
+
+def test_norm_only_drops_pronouns():
+    assert R.norm("Ann Smith (she/her)") == R.norm("Ann Smith she/her (Host)") == "ann smith"
+    assert R.norm("She/Her") == "she"  # nothing before it: left as it was
+    assert R.norm("Ann Smith w/ iPad") == "ann smith w"
+    assert R.norm("Ann Smith (HR/Ops)") == "ann smith hr"
+    assert R.norm("Li Wei / He") == "li wei"
+
+
+def test_symbol_of_a_name_with_pronouns_still_counts():
+    assert ld.symbol_kind("^ Ann Smith (she/her)") == "leader"
+    assert ld.symbol_kind("% Ann Smith w/ iPad") == "host"
+    assert ld.symbol_kind("^ Meera Pillai / Asha Rao") == "participant"

@@ -75,7 +75,7 @@ group,communicator,name,role,aliases,listed
 | `listed` | `yes` if on the official class list |
 
 Small spelling differences match automatically. If someone still shows as "Not on roster", add their Zoom
-name to `aliases`. Never add phone numbers. A `Guest / Inviter` name matches only when the part before the slash is
+name to `aliases`. Never add phone numbers. A `Guest / Inviter` name (not pronouns or `w/`) matches only when the part before the slash is
 a listed name or alias. The live dashboard re-reads the class list on every refresh.
 
 ## What you get

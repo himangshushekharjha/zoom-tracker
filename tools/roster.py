@@ -14,6 +14,12 @@ from pathlib import Path
 MIN_SCORE = 0.85
 STAFF_LABEL = "Hosts & staff"
 _TAG_RE = re.compile(r"\((?:host|co-host|me|guest)\)", re.I)
+_PRONOUN = r"(?:she|her|hers|he|him|his|they|them|their|theirs|ze|zir|xe|xem)"
+_PAIR = rf"{_PRONOUN}(?:\s*/\s*{_PRONOUN}){{1,2}}"  # "she/her", "they/them/theirs"
+# pronouns in brackets, or bare after a name and before the end, a bracket or a slash
+_PRONOUNS_RE = re.compile(rf"[(\[{{]\s*{_PAIR}\s*[)\]}}]|(?<=\s){_PAIR}(?=\s*(?:$|[/(\[{{]))", re.I)
+_BRACKETS_RE = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}|（[^（）]*）")
+_WITH_RE = re.compile(r"(?<!\S)(?:w/|W/(?=\s))")  # "w/ iPad"; "Meera W/Asha" is still a guest
 
 
 @dataclass
@@ -75,11 +81,22 @@ def load_roster(path) -> Roster | None:
 
 # ---- name matching -------------------------------------------------------------------------------------
 
+def is_guest_name(zoom_name: str) -> bool:
+    """True for "Guest / Inviter": a slash with something on both sides. A slash in brackets, in pronouns or in
+    "w/" (with) does not count."""
+    plain, found = _PRONOUNS_RE.sub(" ", zoom_name or ""), 1
+    while found:  # innermost brackets first
+        plain, found = _BRACKETS_RE.subn(" ", plain)
+    before, _, after = _WITH_RE.sub(" ", plain).partition("/")
+    return any(c.isalnum() for c in before) and any(c.isalnum() for c in after)
+
+
 def norm(name: str) -> str:
-    """Zoom/roster name -> lower-case words: role tags, leading #%^*. markers, digits and punctuation removed.
+    """Zoom/roster name -> lower-case words: pronouns, role tags, leading #%^*. markers, digits and punctuation
+    removed.
     A breakout rename "Arvind Raj / Rohan" keeps only the part before the slash (the person, not the
     communicator)."""
-    n = (name or "").split("/")[0]
+    n = _PRONOUNS_RE.sub(" ", name or "").split("/")[0]
     n = _TAG_RE.sub(" ", n)
     n = re.sub(r"^[\W_]+", "", n)
     n = re.sub(r"[\W\d_]+", " ", n)
@@ -128,7 +145,7 @@ def score(a: str, b: str) -> float:
 def match_detail(roster: Roster, zoom_names) -> dict:
     """zoom name -> (roster name, score, kind) with kind exact | alias | fuzzy. Greedy, best score first,
     one Zoom name -> one roster person (several Zoom names may share a person, e.g. two devices).
-    "Guest / Inviter" names match only when the part before the slash scores 1.0."""
+    "Guest / Inviter" names (is_guest_name) match only when the part before the slash scores 1.0."""
     forms = {}  # roster name -> [(normalised form, is_alias)]
     for p in roster.people.values():
         forms[p.name] = [(norm(p.name), False)] + [(norm(a), True) for a in p.aliases]
@@ -137,7 +154,7 @@ def match_detail(roster: Roster, zoom_names) -> dict:
         nz = norm(z)
         if not nz:
             continue
-        need = 1.0 if "/" in z else MIN_SCORE  # a guest is often named much like someone on the class list
+        need = 1.0 if is_guest_name(z) else MIN_SCORE  # a guest is often named much like someone on the class list
         for rname, fs in forms.items():
             best = (0.0, "fuzzy")
             for f, is_alias in fs:
