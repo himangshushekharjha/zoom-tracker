@@ -29,7 +29,7 @@ Join the meeting in Zoom, open the **Participants** panel, then:
 **Command-line times are IST** (India Standard Time). A report shows times in the time zone saved with its session: IST for
 sessions started from the command line and for recordings in plain date folders.
 
-- `--until` earlier than now means tomorrow. Without `--until` the session stops after 12 hours.
+- `--until` earlier than now means tomorrow. Without `--until` it stops 12 hours after you start it.
 - Each run gets its own folder, `data/raw/<session>/`, where `<session>` is `<date>-<HHMM>-<seminar>`.
   If a run is cut off (crash, power cut), starting the same seminar again within 12 hours continues it.
 - One session at a time. While a runner is still alive, including while it keeps the share link up after

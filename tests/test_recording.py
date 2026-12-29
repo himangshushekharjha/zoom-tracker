@@ -2,6 +2,7 @@
 no network."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -593,7 +594,19 @@ def test_start_does_not_carry_on_a_session_whose_report_is_being_built(data, rec
     assert rec.start("Demo Seminar", None).id != old.id
 
 
-def test_a_carried_on_session_is_starting_until_the_new_runner_shows_its_pid(tools, data, recorders):
+def test_carrying_on_without_a_stop_time_records_12_more_hours(data, recorders):
+    """A morning recording carried on in the evening must not end 12 hours after the morning."""
+    old = cut_off(data, age=timedelta(hours=9, minutes=30))
+    log = store.raw_dir(data, old.id) / "logs" / "runner.log"
+    tz = timezone(timedelta(minutes=old.utc_offset_min))
+    before = datetime.now(tz)
+    recorders().start("Demo Seminar", None)
+    said = wait_until(lambda: log.exists() and re.search(r"running until (\d\d:\d\d)", log.read_text("utf-8")))
+    assert said[1] in {f"{t + timedelta(hours=12):%H:%M}" for t in (before, datetime.now(tz))}
+
+
+@pytest.mark.parametrize("act", ["stop", "finish"])
+def test_a_carried_on_session_is_starting_until_the_new_runner_shows_its_pid(tools, data, recorders, act):
     (tools / "slow.py").write_text(SLOW, encoding="utf-8")
     old = cut_off(data)
     rec = recorders(tools / "slow.py")
@@ -603,9 +616,13 @@ def test_a_carried_on_session_is_starting_until_the_new_runner_shows_its_pid(too
     assert rec.active().id == old.id and rec.interrupted() == []
     status = rec.status(old.id, datetime.now(timezone.utc))
     assert status["state"] == "starting" and status["alert"] is None
-    with pytest.raises(recording.Busy):
-        rec.finish(old.id)
-    rec.stop(s.id)                                                     # waits for the new runner
+    if act == "finish":
+        with pytest.raises(recording.Busy):
+            rec.finish(old.id)
+        rec.stop(s.id)
+    else:
+        assert starting.is_alive() and store.load(data, old.id).runner_pid is None
+        rec.stop(s.id)                                                 # pressed during the start: it waits
     starting.join(timeout=30)
     wait_until(lambda: state(data, old.id) == "done", 15)
     assert len(store.list_sessions(data)) == 1

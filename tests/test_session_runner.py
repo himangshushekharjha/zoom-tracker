@@ -184,8 +184,9 @@ def test_run_times():
     assert since.isoformat() == "2026-01-07T23:00:00+05:30"            # the start, in the session's zone
     since, until = s.run_times("22:45", None, "2026-01-07T17:30:00+00:00", now)
     assert since == datetime(2026, 1, 7, 22, 45, tzinfo=IST)
-    _, until = s.run_times(None, None, "2026-01-07T14:30:00+00:00", now)   # started 20:00, 3 hours ago
-    assert until == datetime(2026, 1, 8, 8, 0, tzinfo=IST)             # 12 hours after the start, not after now
+    since, until = s.run_times(None, None, "2026-01-07T14:30:00+00:00", now)  # started 20:00, 3 hours ago
+    assert since == datetime(2026, 1, 7, 20, 0, tzinfo=IST)            # the report starts at the first start
+    assert until == datetime(2026, 1, 8, 11, 0, tzinfo=IST)            # 12 hours of this run, from now
     after = datetime(2026, 1, 8, 0, 10, tzinfo=IST)                    # resumed just after midnight
     since, _ = s.run_times("23:50", None, "2026-01-07T18:35:00+00:00", after)  # started 00:05
     assert since == datetime(2026, 1, 7, 23, 50, tzinfo=IST)

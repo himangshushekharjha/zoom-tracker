@@ -7,7 +7,7 @@ Stop early:         powershell -File tools\stop_session.ps1   (or Ctrl+C in this
 Each run records into its own folder, <data>/raw/<date>-<HHMM>-<seminar>, described by its session.json.
 --session-id records into an existing one. Without it, a run of the same seminar that was cut off less than
 12 hours after it started is continued. Exit code 3: a runner is already alive; 2: no such session.
---since defaults to the session's start; --until to 12 hours after it. The PC is kept awake while this runs.
+--since defaults to the session's start; --until to 12 hours after this run starts. The PC is kept awake while this runs.
 If this process is closed or killed, Windows ends everything it started (recorders, share link).
 
 Children run in their own process group: Ctrl+C reaches only this
@@ -189,12 +189,13 @@ class Share:
 
 
 def run_times(since, until, started: str, now: datetime) -> tuple[datetime, datetime]:
-    """(report start, stop time). `now` is in the session's zone; `since` and `until` are the options or None."""
+    """(report start, stop time). `now` is in the session's zone; `since` and `until` are the options or None.
+    The report starts with the session; without `until`, this run of it ends 12 hours from now."""
     start = datetime.fromisoformat(started).astimezone(now.tzinfo)
     first = parse_since(since, start.date(), now.tzinfo) if since else start
     if first - start > timedelta(hours=12):  # "23:50" for a session that started just after midnight
         first -= timedelta(days=1)
-    return first, parse_until(until, now) if until else start + DEFAULT_LENGTH
+    return first, parse_until(until, now) if until else now + DEFAULT_LENGTH
 
 
 def readable_sessions(data: Path) -> list:
@@ -372,7 +373,7 @@ def _stop_children(children, grace: float = 150.0, say=print) -> None:
 def _run(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--until", default=None,
-                    help="HH:MM (tomorrow if already past) or ISO with offset (default: 12 hours after the session's start)")
+                    help="HH:MM (tomorrow if already past) or ISO with offset (default: 12 hours after this run starts)")
     ap.add_argument("--since", default=None, help="report start HH:MM or ISO (default: the session's start)")
     ap.add_argument("--data", default=None, help="data folder: raw/, reports/, rosters/ (default: the repo's data)")
     ap.add_argument("--session-id", default=None, help="record into this existing session")

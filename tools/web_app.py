@@ -139,13 +139,13 @@ def _failed_start(root: Path, s) -> bool:
     return s.state == "failed" and not (store.raw_dir(root, s.id) / "panel.jsonl").exists()
 
 
-def _stopped_by_itself(app, interrupted: list, sessions: list) -> bool:
-    """The last recording was cut off a short while ago, without Stop (which would have left it "finishing")."""
+def _stopped_by_itself(app, interrupted: list, sessions: list):
+    """The last recording, if it was cut off a short while ago without Stop (which would have left it "finishing")."""
     newest = next((s for s in sessions if not _failed_start(app.root, s)), None)
     if not newest or newest.state != "recording" or newest.id not in {s.id for s in interrupted}:
-        return False
+        return None
     last = recording.last_read(store.raw_dir(app.root, newest.id)) or datetime.fromisoformat(newest.started)
-    return datetime.now(timezone.utc) - last < JUST_STOPPED
+    return newest if datetime.now(timezone.utc) - last < JUST_STOPPED else None
 
 
 def get_state(app, query, body):
@@ -153,12 +153,15 @@ def get_state(app, query, body):
         active = _active_status(app)
         sessions = session.readable_sessions(app.root)
         interrupted = app.recorder.interrupted()
+        stopped = None if active else _stopped_by_itself(app, interrupted, sessions)
+        # the name box is filled from this: the alert's "carry on" must start the recording it is about
+        named = stopped or next((s for s in sessions if s.seminar.strip()), None)
         return {
             "zoom": app.checker.latest(),
             "active": active,
-            "stopped": not active and _stopped_by_itself(app, interrupted, sessions),
+            "stopped": stopped is not None,
             "seminars": _seminar_names(app, sessions),
-            "last_seminar": next((s.seminar for s in sessions if s.seminar.strip()), None),
+            "last_seminar": named.seminar if named else None,
         }
     except OSError:  # a session.json is briefly locked: not the same as "not recording"
         raise Refused(503, TRY_AGAIN, retry=True) from None

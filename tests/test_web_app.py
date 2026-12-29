@@ -473,6 +473,16 @@ def test_a_recording_that_stopped_by_itself_is_flagged_while_recent(app, tmp_pat
     assert stopped() is False                             # something was recorded since
 
 
+def test_the_name_box_is_filled_with_the_seminar_the_alert_is_about(app, tmp_path):
+    cut = make_session(app.root, age=timedelta(hours=2))
+    panel(app, cut, ago=timedelta(minutes=5))
+    (tmp_path / "broken.py").write_text("raise SystemExit(1)", encoding="utf-8")
+    app.recorder.runner = tmp_path / "broken.py"
+    assert app.post("/api/start", {"seminar": "Other Seminar"}).status == 409
+    state = app.get("/api/state").json
+    assert state["stopped"] is True and state["last_seminar"] == "Demo Seminar"
+
+
 def test_a_recording_cut_off_after_stop_is_not_flagged(app):
     s = make_session(app.root, state="finishing")
     panel(app, s)
