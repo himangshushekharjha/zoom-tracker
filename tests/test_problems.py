@@ -234,3 +234,50 @@ def test_five_minutes_before_the_stop_time_the_page_says_so(data, ahead, stops):
     store.save(data, s)
     got = recording.Recorder(data).status(s.id, now)
     assert got["stops"] == (f"Stops at {at:%H:%M}." if stops else None)
+
+
+# 4b. the chat recorder says whether it can read -----------------------------------------------------------
+
+import record_chat  # noqa: E402
+
+
+def chat_run(tmp_path, monkeypatch, panel_open, seconds):
+    """The recorder's loop on a fake clock; panel_open(t) -> is Chat open at t. -> (times of passes, states)."""
+    clock, passes, states = [0.0], [], []
+
+    def sleep(_):
+        clock[0] += 1
+        path = tmp_path / "chat_state.json"
+        if path.exists():
+            states.append((clock[0], json.loads(path.read_text(encoding="utf-8"))["closed_since"] is not None))
+        if clock[0] >= seconds:
+            (tmp_path / "STOP").write_text("")
+
+    def full_pass(sink):
+        passes.append(clock[0])
+        return 0 if panel_open(clock[0]) else None
+
+    monkeypatch.setattr(record_chat.time, "sleep", sleep)
+    monkeypatch.setattr(record_chat.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(record_chat, "full_pass", full_pass)
+    monkeypatch.setattr(record_chat, "chat_list", lambda: (1, 2) if panel_open(clock[0]) else (None, None))
+    monkeypatch.setattr("sys.argv", ["record_chat.py", "--session-dir", str(tmp_path), "--stop-file",
+                                     str(tmp_path / "STOP"), "--until", "2999-01-01T00:00:00+05:30"])
+    assert record_chat.main() == 0
+    return passes, states
+
+
+def test_a_closed_chat_is_noticed_and_read_as_soon_as_it_opens(tmp_path, monkeypatch):
+    passes, states = chat_run(tmp_path, monkeypatch, lambda t: t >= 400, 600)
+    assert passes[0] == 0 and 400 <= passes[1] <= 460 and len(passes) == 3  # start, on opening, final
+    assert all(closed for t, closed in states if t < 400) and not states[-1][1]
+
+
+def test_closing_the_chat_later_is_noticed_without_a_pass(tmp_path, monkeypatch):
+    passes, states = chat_run(tmp_path, monkeypatch, lambda t: t < 100, 500)
+    assert len(passes) == 2 and states[-1][1]
+
+
+def test_one_missed_look_does_not_scroll_the_chat_again(tmp_path, monkeypatch):
+    passes, _ = chat_run(tmp_path, monkeypatch, lambda t: not 100 <= t < 115, 500)
+    assert len(passes) == 2

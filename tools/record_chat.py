@@ -6,7 +6,8 @@ Appends each new message once to chat.jsonl in --session-dir (else data/raw/<IST
 Messages scroll out of view between reads, so every read is a full pass: scroll to the top (posted
 wheel messages, no cursor move), walk down collecting every message, return to the bottom. One pass
 at start, one every --interval (default 20 min), and one final pass when stopping (until time, STOP
-file or Ctrl+C). It never clicks, types or sends anything.
+file or Ctrl+C). It never clicks, types or sends anything. Between passes it only looks whether Chat is
+open, says so in chat_state.json, and does a pass when it has been opened.
 
 Usage (repo root):  .venv\\Scripts\\python tools\\record_chat.py --until 22:05 [--interval 1200]
 """
@@ -25,12 +26,14 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import session_store as store  # noqa: E402
 from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 WM_MOUSEWHEEL = 0x020A
 SETTLE_TIMEOUT_S = 0.8   # max wait for the list to re-render after a scroll
 DEFAULT_INTERVAL = 1200.0  # every read is a full pass, so read rarely (20 min)
+LOOK_EVERY, LOOK_AT_LEAST = 30.0, 60.0  # s between looks whether Chat is open; slower where a look is slow
 
 
 def stop_requested(path) -> bool:
@@ -215,13 +218,33 @@ def wait_sig_change(lst, before, timeout=SETTLE_TIMEOUT_S, poll=0.05):
         time.sleep(poll)
 
 
-def full_pass(sink: Sink) -> int:
+class Watch:
+    """Whether Chat can be read, for the page (chat_state.json)."""
+
+    def __init__(self, path: Path):
+        self.path, self.closed_since, self.missed, self.read = path, None, 0, False
+
+    def note(self, is_open: bool) -> bool:
+        """True when Chat has just been opened after being closed, so there is a pass to do."""
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        # one missed look is not "closed": every pass scrolls the user's chat
+        opened = is_open and self.missed >= (2 if self.read else 1)
+        self.missed = 0 if is_open else self.missed + 1
+        self.read = self.read or is_open
+        self.closed_since = None if is_open else self.closed_since or now
+        try:
+            store.write_json(self.path, {"closed_since": self.closed_since, "checked": now})
+        except OSError:
+            pass
+        return opened
+
+
+def full_pass(sink: Sink) -> int | None:
     """Newest page first (so a cut-off pass still has the latest messages), then scroll to the top,
-    collect page by page downwards, and return to the bottom. Returns new messages saved."""
+    collect page by page downwards, and return to the bottom. Returns new messages saved, None if Chat is closed."""
     win, lst = chat_list()
     if not lst:
-        print("pass: chat not open")
-        return 0
+        return None
     total = sink.add(bottom_page(messages(lst)))
     state = {"last_time": None}
 
@@ -239,14 +262,17 @@ def full_pass(sink: Sink) -> int:
     return total
 
 
-def _safe_pass(sink: Sink, label: str) -> None:
+def _safe_pass(sink: Sink, label: str) -> bool | None:
+    """Was Chat open? None if that isn't known."""
     t0 = time.monotonic()
     try:
-        n, state = full_pass(sink), "ok"
+        n = full_pass(sink)
+        is_open, state = n is not None, "ok" if n is not None else "chat not open"
     except Exception as e:  # keep going through UIA hiccups
-        n, state = 0, f"error {type(e).__name__}: {e}"
-    print(f"{datetime.now(IST):%H:%M:%S} {label} {state}; +{n} new, {len(sink.seen)} total "
+        n, is_open, state = 0, None, f"error {type(e).__name__}: {e}"
+    print(f"{datetime.now(IST):%H:%M:%S} {label} {state}; +{n or 0} new, {len(sink.seen)} total "
           f"({time.monotonic() - t0:.0f}s)", flush=True)
+    return is_open
 
 
 def _run() -> int:
@@ -265,7 +291,8 @@ def _run() -> int:
     sink = Sink(out_dir / "chat.jsonl")
     print(f"chat -> {sink.path} until {end:%H:%M} IST every {args.interval:g}s; "
           f"{len(sink.seen)} already saved", flush=True)
-    last_pass = None
+    watch = Watch(out_dir / "chat_state.json")
+    last_pass, look_at = None, time.monotonic() + LOOK_EVERY
     reason = "until time"
     try:
         while True:
@@ -276,10 +303,23 @@ def _run() -> int:
                     reason = "STOP file"
                 break
             if "pass" in acts:
-                _safe_pass(sink, "pass")
+                is_open = _safe_pass(sink, "pass")
                 last_pass = datetime.now(IST)
-            else:
-                time.sleep(1.0)
+                if is_open is not None:
+                    watch.note(is_open)
+                continue
+            began = time.monotonic()
+            if began >= look_at:
+                try:
+                    opened = watch.note(chat_list()[1] is not None)
+                except Exception:  # a window went while looking
+                    opened = False
+                took = time.monotonic() - began
+                look_at = time.monotonic() + min(LOOK_AT_LEAST, max(LOOK_EVERY, 20 * took))
+                if opened:
+                    last_pass = None
+                    continue
+            time.sleep(1.0)
     except KeyboardInterrupt:
         acts, reason = interrupt_actions(), "Ctrl+C"
     print(f"stopped by {reason}" if reason != "until time" else "until time reached", flush=True)
