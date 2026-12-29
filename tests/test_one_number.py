@@ -197,3 +197,22 @@ def test_copy_to_email_downloads_the_gmail_safe_copy(app):
     next(out.glob("*-email.html")).unlink()
     assert app.get("/api/sessions").json["sessions"][0]["files"]["email"] is False
     assert app.get(f"/report/{SID}/email").status == 404
+
+
+def test_breakout_rooms_do_not_change_the_class_list_total(app):
+    """Guests, helpers and unsorted names are placed in the rooms too; "x of y on the class list" leaves them out."""
+    session(app.root)
+    decide(app.root)
+    rooms = [{"room": "Group 1", "count": 4,
+              "members": [{"name": n, "joined": True} for n in ("Asha Rao", "Asha", "Mira P / Ravi", "# Tara Helper")]}]
+    (store.raw_dir(app.root, SID) / "rooms.jsonl").write_text("".join(json.dumps(
+        {"ts": (START + timedelta(seconds=60 + i * 30)).isoformat(), "status": "ok", "rooms": rooms}) + "\n"
+        for i in range(3)), encoding="utf-8")
+    out = build(app.root)
+    book = sheets(next(out.glob("*.xlsx")).read_bytes())
+    summary = {r[0]: r[1:] for r in book["Summary"] if r}
+    # on the list: Asha Rao, Ravi Kumar, Sam Staff came; Asharani Demo and Devi Test didn't
+    assert summary["Attended"][1].startswith("3 of 5 on the class list")
+    n = page_numbers((out / "report.html").read_text(encoding="utf-8"))
+    got = attendance(app)
+    assert (n["att"], n["nj"], n["guest"], n["team"]) == tuple(len(got[k]) for k in ("attended", "not_joined", "guests", "team"))

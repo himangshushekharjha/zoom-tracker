@@ -107,7 +107,9 @@ def test_arrange_order_and_joined_first(tmp_path):
 # ---- dashboard integration ----------------------------------------------------------------------------
 
 def stat(present=0, speak=0, hands=0, pct=0):
-    return {"present": present, "speak": speak, "hand_n": hands, "pct": pct}
+    start = datetime(2026, 11, 4, 14, 15, tzinfo=timezone.utc)
+    iv = [(start, start + timedelta(seconds=present))] if present else []  # two devices here are side by side
+    return {"present": present, "speak": speak, "hand_n": hands, "pct": pct, "pres_iv": iv}
 
 
 def model(tmp_path):

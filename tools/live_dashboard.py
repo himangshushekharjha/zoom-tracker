@@ -364,14 +364,10 @@ def merge_stats(parts: list) -> dict:
     out = dict(parts[0])
     for key, bridge in (("pres_spans", BRIDGE_S), ("cam_spans", BRIDGE_S), ("mic_spans", 5)):
         out[key] = _union_spans(every(key), bridge)
-    timed = every("pres_iv")  # the reads themselves: the spans above bridge holes and would count them
-    if timed:
-        out["present"] = _seconds(timed)
-        out["camera"], out["unmuted"] = _seconds(every("cam_iv")), _seconds(every("mic_iv"))
-        out["pct"] = 100 * out["camera"] / out["present"]
-    else:  # no reads behind the figures (made by hand)
-        for key in ("present", "camera", "unmuted", "pct"):
-            out[key] = max(p.get(key, 0) for p in parts)
+    # from the reads themselves: the spans above bridge holes, which would then count
+    for key, reads in (("present", "pres_iv"), ("camera", "cam_iv"), ("unmuted", "mic_iv")):
+        out[key] = _seconds(every(reads))
+    out["pct"] = 100 * out["camera"] / out["present"] if out["present"] else 0  # none if seen only in video tiles
     for key in ("speak", "hand_n", "hand_t"):  # one speaker per read, so talk time never counts twice
         out[key] = sum(p.get(key, 0) for p in parts)
     out["speak_spans"] = sorted(every("speak_spans"))
@@ -966,10 +962,11 @@ def final_numbers(people, gm, session_s, peak, fmt_t, found=None) -> dict:
     staff_talk = sum(p["talk"] for p in staff)
     peak_txt = f"peak {peak[1]} at {fmt_t(peak[0])}" if peak else ""
     tiles = []
-    ctx, rp = peak_txt, roster_people(gm) if has_roster else []
-    if has_roster:
-        j = len({x[0] for x in rp} & set(found.attended))
-        ctx = f"{j} of {len(rp)} on the class list" + (" · " + peak_txt if peak_txt else "")
+    ctx, rp, on_list = peak_txt, roster_people(gm) if has_roster else [], None
+    if has_roster:  # breakout rooms put guests and helpers in the groups too, so the groups aren't the class list
+        j = len({p["roster"] for p in counted if p["roster"]})
+        on_list = f"{j} of {j + len(found.not_joined)}"
+        ctx = f"{on_list} on the class list" + (" · " + peak_txt if peak_txt else "")
 
     def tile(label, n, ctx=""):
         tiles.append(dict(label=label, value=str(n), unit="people", ctx=ctx))
@@ -1014,7 +1011,7 @@ def final_numbers(people, gm, session_s, peak, fmt_t, found=None) -> dict:
     follow.append(dict(title="Camera never on", rows=[(n, g) for n, g, _ in nv], warn=False))
     ranked = sorted(spoke, key=lambda p: (-p["talk"], p["name"].casefold()))
     talking_staff = sorted((p for p in staff if p["talk"] > 0), key=lambda p: -p["talk"])
-    return dict(tiles=tiles, follow=follow, parts=parts, staff=staff, seen=seen, never=never, spoke=spoke,
+    return dict(tiles=tiles, follow=follow, on_list=on_list, parts=parts, staff=staff, seen=seen, never=never, spoke=spoke,
                 ranked=ranked, talking_staff=talking_staff, staff_talk=staff_talk, all_talk=all_talk)
 
 
@@ -1030,9 +1027,7 @@ def live_numbers(base, gm, now_people, cam_people, hands, left, peak, fmt_t) -> 
     peak_txt = f"peak {peak[1]} at {fmt_t(peak[0])}" if peak else ""
     ctx = peak_txt
     if gm is not None:
-        rp = roster_people(gm)
-        came = len({r[0] for r in rp} & set(gm["found"].attended))
-        ctx = " · ".join(x for x in (peak_txt, f"{came} of {len(rp)} class list joined") if x)
+        ctx = " · ".join(x for x in (peak_txt, f"{base['on_list']} class list joined") if x)
     cam = len(cam_people)
     hands = sorted(hands, key=lambda h: (-h[1], h[0]["name"].casefold()))
     tiles = [dict(label="In the meeting", value=str(n_now), unit="people", ctx=ctx),

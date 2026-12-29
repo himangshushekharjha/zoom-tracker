@@ -107,16 +107,21 @@ def test_group_view_notes_and_spoke_none():
 
 
 def test_merge_people_counts_two_zoom_names_once(roster):
-    stat = lambda present, speak, pct: {"present": present, "speak": speak, "hand_n": 0, "pct": pct,  # noqa: E731
-                                        "tags": [], "first": None, "last": None}
-    order = [("Ann", stat(600, 0, 0)), ("Ann Phone", stat(300, 60, 50))]
+    def stat(start, end, speak=0, camera=()):
+        iv = [(T0 + timedelta(seconds=start), T0 + timedelta(seconds=end))]
+        return {"present": end - start, "speak": speak, "hand_n": 0, "pct": 100 if camera else 0, "tags": [],
+                "first": None, "last": None, "pres_iv": iv, "cam_iv": iv if camera else []}
+
+    # one name after the other, and a second device alongside the first
+    order = [("Ann", stat(0, 600)), ("Ann Phone", stat(600, 900, 60, camera=True)), ("Ann Pad", stat(0, 300))]
     r2 = roster
-    r2.people["Ann"].aliases.append("Ann Phone")
+    r2.people["Ann"].aliases += ["Ann Phone", "Ann Pad"]
     gm = ld.group_model(r2, order, {}, ld.chat_key)
     people = ld.merge_people(order, gm, r2)
     assert len(people) == 1
     p = people[0]
-    assert p["name"] == "Ann" and p["present"] == 600 and p["talk"] == 60 and p["pct"] == 50 and p["primary"] == "Ann"
+    assert p["name"] == "Ann" and p["present"] == 900 and p["talk"] == 60 and p["primary"] == "Ann"
+    assert p["pct"] == pytest.approx(100 * 300 / 900)
 
 
 def test_detect_breakout_from_gap_with_unreadable_records():
