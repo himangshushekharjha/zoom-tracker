@@ -219,7 +219,6 @@ function render() {
   const mode = boxMode();
   const locked = mode !== 'idle';
   $('steps').hidden = locked;
-  $('notices').hidden = locked;
   $('locked').hidden = !locked;
   $('box-start').hidden = mode !== 'idle' && mode !== 'starting';
   $('box-recording').hidden = mode !== 'recording';
@@ -231,7 +230,6 @@ function render() {
   if (mode === 'recording') renderRecording(active);
   if (mode === 'building') text($('building-seminar'), title(active));
   renderNames();
-  renderNotices();
   renderPast();
   // what had the focus is gone: the action box takes it
   const box = $('action');
@@ -363,18 +361,6 @@ function errorLine(message) {
   return line;
 }
 
-function renderNotices() {
-  keyed($('notices'), ui.state.interrupted, (s) => s.id, rowData, (s) => {
-    const box = make('div', 'notice');
-    const what = s.seminar ? `The recording of ${s.seminar} on ${niceDate(s.date)} was cut off.`
-      : `An unnamed recording on ${niceDate(s.date)} was cut off.`;
-    box.append(make('p', 'strong', what));
-    if (s.seminar) box.append(finishButton(s, 'second'));
-    if (ui.errors[s.id]) box.append(errorLine(ui.errors[s.id]));
-    return box;
-  });
-}
-
 const STATUS = {finishing: 'Building the report…', failed: "The report couldn't be built.",
   interrupted: 'The recording was cut off.'};
 
@@ -467,7 +453,6 @@ async function finish(id) {
     watch(id);
     const found = (ui.sessions || []).find((s) => s.id === id);
     if (found) found.state = 'finishing';  // until the server says so
-    ui.state.interrupted = ui.state.interrupted.filter((s) => s.id !== id);
     ui.state.stopped = false;
   }
   refresh();
@@ -479,7 +464,6 @@ async function remove(id) {
   if (await onSession(id, () => post('/api/session/delete', {id}))) {
     ui.confirmDelete = null;
     ui.sessions = ui.sessions.filter((s) => s.id !== id);
-    ui.state.interrupted = ui.state.interrupted.filter((s) => s.id !== id);
   }
   refresh();
 }

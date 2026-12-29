@@ -345,7 +345,7 @@ def test_full_flow_with_stand_in_recorder(app):
     assert app.post("/api/class-list", {"seminar": "Demo Seminar", "rows": preview["rows"],
                                         "columns": preview["columns"]}).json["saved"] == 2
     empty = app.get("/api/state").json
-    assert empty == {"zoom": {"state": "ready", "message": "Zoom is ready."}, "active": None, "interrupted": [],
+    assert empty == {"zoom": {"state": "ready", "message": "Zoom is ready."}, "active": None,
                      "stopped": False, "seminars": ["Demo Seminar"], "last_seminar": None}
     assert not app.checker.paused
     started = app.post("/api/start", {"seminar": "Demo Seminar", "until": None})
@@ -418,7 +418,6 @@ def test_locked_session_is_never_shown_as_not_recording(serve, tmp_path, monkeyp
 
 def test_interrupted_and_failed_sessions_can_be_finished(app):
     s = make_session(app.root)
-    assert [x["id"] for x in app.get("/api/state").json["interrupted"]] == [s.id]
     assert app.get("/api/sessions").json["sessions"][0]["state"] == "interrupted"
     (app.root / "hold").touch()
     assert app.post("/api/session/rebuild", {"id": s.id}).json == {"ok": True}
@@ -464,6 +463,8 @@ def test_a_recording_that_stopped_by_itself_is_flagged_while_recent(app, tmp_pat
     app.recorder.runner = tmp_path / "broken.py"
     assert app.post("/api/start", {"seminar": "Demo Seminar"}).status == 409
     assert stopped() is True                              # a failed try to carry on doesn't clear it
+    listed = app.get("/api/sessions").json["sessions"]
+    assert [(x["id"], x["state"]) for x in listed] == [(s.id, "interrupted")]
     panel(app, s, ago=timedelta(hours=1, minutes=1))
     assert stopped() is False                             # long ago
     panel(app, s)
@@ -475,8 +476,8 @@ def test_a_recording_that_stopped_by_itself_is_flagged_while_recent(app, tmp_pat
 def test_a_recording_cut_off_after_stop_is_not_flagged(app):
     s = make_session(app.root, state="finishing")
     panel(app, s)
-    state_now = app.get("/api/state").json
-    assert state_now["stopped"] is False and [x["id"] for x in state_now["interrupted"]] == [s.id]
+    assert app.get("/api/state").json["stopped"] is False
+    assert [x["state"] for x in app.get("/api/sessions").json["sessions"]] == ["interrupted"]
 
 
 # ---- deleting -----------------------------------------------------------------------------------------
@@ -569,7 +570,7 @@ def test_a_session_deleted_while_it_is_listed_is_skipped(app, monkeypatch):
     real = session.readable_sessions
     monkeypatch.setattr(session, "readable_sessions", lambda root: [ghost, *real(root)])
     state_now = app.get("/api/state")
-    assert state_now.status == 200 and state_now.json["active"] is None and state_now.json["interrupted"] == []
+    assert state_now.status == 200 and state_now.json["active"] is None
     listed = app.get("/api/sessions")
     assert listed.status == 200 and [x["id"] for x in listed.json["sessions"]] == [sid]
     monkeypatch.setattr(app.recorder, "active", lambda: ghost)     # gone before its status was read

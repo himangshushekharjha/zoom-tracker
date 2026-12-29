@@ -97,8 +97,9 @@ def test_every_id_the_script_uses_is_on_the_page():
 def test_one_page_in_a_fixed_order():
     page = read("index.html")
     assert 'id="view-' not in page
-    places = [page.index(f'id="{i}"') for i in ("notices", "seminar", "paste", "zoom", "locked", "action", "past")]
+    places = [page.index(f'id="{i}"') for i in ("seminar", "paste", "zoom", "locked", "action", "past")]
     assert places == sorted(places)
+    assert "notice" not in page + read("app.js") + read("app.css")  # a cut-off recording is said once
 
 
 def _luminance(colour):

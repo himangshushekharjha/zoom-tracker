@@ -541,3 +541,94 @@ def test_a_finished_session_shows_the_reports_counts(data, recorders, state_, in
         store.report_dir(data, s.id).mkdir(parents=True)
         (store.report_dir(data, s.id) / "live.json").write_text(json.dumps(dict(live, here_now=7)), encoding="utf-8")
     assert recorders().status(s.id, datetime.now(timezone.utc))["here_now"] == here
+
+
+# ---- carrying on a recording that was cut off ----------------------------------------------------------
+
+def cut_off(data, *, age=timedelta(hours=1), until="09:00", **kwargs):
+    """A recording whose runner died, with one reading from before."""
+    s = make_session(data, age=age, **kwargs)
+    s.until = until
+    store.save(data, s)
+    jl(store.raw_dir(data, s.id) / "panel.jsonl", [read_at(600, now=datetime.now(timezone.utc))])
+    return s
+
+
+def readings(data, sid):
+    return (store.raw_dir(data, sid) / "panel.jsonl").read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("hours_ahead", [None, 2])
+def test_start_carries_on_a_recording_that_was_cut_off(data, recorders, hours_ahead):
+    old = cut_off(data)
+    until = f"{datetime.now() + timedelta(hours=hours_ahead):%H:%M}" if hours_ahead else None
+    rec = recorders()
+    s = rec.start("demo  seminar" if hours_ahead else "Demo Seminar", until)
+    assert (s.id, s.started, s.until) == (old.id, old.started, until)  # the new stop time, or none
+    assert s.runner_pid not in (None, old.runner_pid) and s.state == "recording"
+    assert [x.id for x in store.list_sessions(data)] == [old.id] and rec.interrupted() == []
+    wait_until(lambda: len(readings(data, s.id)) == 2)                 # before and after, in one folder
+    status = rec.status(s.id, datetime.now(timezone.utc))
+    assert status["state"] == "recording" and status["alert"] is None and status["elapsed_s"] >= 3600
+    rec.stop(s.id)
+    wait_until(lambda: state(data, s.id) == "done")
+
+
+@pytest.mark.parametrize("seminar, kwargs", [
+    ("Other Seminar", {}),
+    ("Demo Seminar", {"state": "done"}),
+    ("Demo Seminar", {"age": timedelta(hours=13)}),
+])
+def test_start_makes_a_new_session_when_there_is_nothing_to_carry_on(data, recorders, seminar, kwargs):
+    old = cut_off(data, **kwargs)
+    s = recorders().start(seminar, None)
+    assert s.id != old.id and len(store.list_sessions(data)) == 2 and len(readings(data, old.id)) == 1
+
+
+def test_start_does_not_carry_on_a_session_whose_report_is_being_built(data, recorders):
+    old = cut_off(data)
+    (data / "hold").touch()
+    rec = recorders()
+    rec.finish(old.id)
+    assert rec.start("Demo Seminar", None).id != old.id
+
+
+def test_a_carried_on_session_is_starting_until_the_new_runner_shows_its_pid(tools, data, recorders):
+    (tools / "slow.py").write_text(SLOW, encoding="utf-8")
+    old = cut_off(data)
+    rec = recorders(tools / "slow.py")
+    starting = threading.Thread(target=lambda: rec.start("Demo Seminar", None))
+    starting.start()
+    s = wait_until(lambda: (found := store.load(data, old.id)).runner_pid is None and found)
+    assert rec.active().id == old.id and rec.interrupted() == []
+    status = rec.status(old.id, datetime.now(timezone.utc))
+    assert status["state"] == "starting" and status["alert"] is None
+    with pytest.raises(recording.Busy):
+        rec.finish(old.id)
+    rec.stop(s.id)                                                     # waits for the new runner
+    starting.join(timeout=30)
+    wait_until(lambda: state(data, old.id) == "done", 15)
+    assert len(store.list_sessions(data)) == 1
+
+
+@pytest.mark.parametrize("script, said", [
+    ("print('no Zoom here')\nraise SystemExit(1)", "no Zoom here"),
+    ("raise SystemExit(1)", "the recorder did not start"),       # not a line left in the log from before
+    ("import sys\nprint('already recording X')\nsys.exit(3)", "already recording X"),
+])
+def test_a_failed_carry_on_leaves_the_recording_as_it_was(tools, data, recorders, tmp_path, script, said):
+    old = cut_off(data, until="09:00")
+    logs = store.raw_dir(data, old.id) / "logs"
+    logs.mkdir()
+    (logs / "runner.log").write_text("running until 09:00\n", encoding="utf-8")
+    (tmp_path / "broken.py").write_text(script, encoding="utf-8")
+    rec = recorders(tmp_path / "broken.py")
+    with pytest.raises(RuntimeError, match=said):
+        rec.start("Demo Seminar", "21:30")
+    s = store.load(data, old.id)
+    assert (s.state, s.until, s.runner_pid) == ("recording", "09:00", old.runner_pid)
+    assert [x.id for x in rec.interrupted()] == [old.id] and rec.active() is None
+    assert len(readings(data, old.id)) == 1
+    rec.runner = tools / "session.py"
+    rec.finish(old.id)                                                 # "Finish the report" still works
+    wait_until(lambda: state(data, old.id) == "done")

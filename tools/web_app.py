@@ -156,7 +156,6 @@ def get_state(app, query, body):
         return {
             "zoom": app.checker.latest(),
             "active": active,
-            "interrupted": [_summary(s, "interrupted") for s in interrupted],
             "stopped": not active and _stopped_by_itself(app, interrupted, sessions),
             "seminars": _seminar_names(app, sessions),
             "last_seminar": next((s.seminar for s in sessions if s.seminar.strip()), None),

@@ -217,7 +217,7 @@ def busy(sessions, session_id, now: datetime):
     just starting."""
     for s in sessions:
         starting = (s.state == "recording" and s.runner_pid is None
-                    and now - datetime.fromisoformat(s.started) < STARTING_FOR)
+                    and now - datetime.fromisoformat(s.launched or s.started) < STARTING_FOR)
         if store.runner_alive(s) or (starting and s.id != session_id):
             return s
     return None

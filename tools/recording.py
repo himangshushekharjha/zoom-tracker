@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -138,9 +139,10 @@ def _running(s: Session, now: datetime) -> bool:
     return session.busy([s], None, now) is not None
 
 
-def _last_line(path: Path) -> str:
+def _last_line(path: Path, start: int) -> str:
+    """The last thing written from byte `start` on."""
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+        lines = path.read_bytes()[start:].decode("utf-8", "replace").split("\n")
     except OSError:
         return ""
     # "--- ..." heads each run in a log
@@ -171,6 +173,7 @@ class Recorder:
         return s, _running(s, now)
 
     def start(self, seminar: str, until: str | None) -> Session:
+        """Record. A recording of this seminar that was cut off is carried on, so that it gets one report."""
         if not seminar.strip():
             raise ValueError("a seminar name is needed")
         now = datetime.now().astimezone()  # the PC's own zone
@@ -178,17 +181,30 @@ class Recorder:
             parse_until(until, now)        # ValueError for a time that can't be read
         with self._lock:
             try:
-                other = session.busy(session.readable_sessions(self.root), None, now)
+                sessions = session.readable_sessions(self.root)
             except OSError as e:
                 raise Busy(str(e)) from e
+            other = session.busy(sessions, None, now)
             if other:
                 raise Busy(f"already recording {other.seminar}")
+            cut_off = session.resumable(sessions, seminar, now)
+            if cut_off and cut_off.id not in self._building:
+                return self._carry_on(cut_off, until, now)
             s = store.create(self.root, seminar, now)
             s.until = until
             store.save(self.root, s)
             return self._launch(s)
 
-    def _launch(self, s: Session) -> Session:
+    def _carry_on(self, s: Session, until: str | None, now: datetime) -> Session:
+        before = replace(s)
+        s.state, s.ended, s.until = "recording", None, until
+        s.runner_pid = s.runner_created = None  # the dead one's: the new runner is waited for
+        s.launched = now.astimezone(timezone.utc).isoformat(timespec="seconds")
+        store.save(self.root, s)
+        return self._launch(s, before)
+
+    def _launch(self, s: Session, before: Session | None = None) -> Session:
+        """`before`: the session as it was, to put back if this one carried on can't be started."""
         folder = store.raw_dir(self.root, s.id)
         log_path = folder / "logs" / "runner.log"
         log_path.parent.mkdir(exist_ok=True)
@@ -196,6 +212,7 @@ class Recorder:
                    "--no-share", "--no-email"]
         if s.until:
             command += ["--until", s.until]
+        logged = log_path.stat().st_size if log_path.exists() else 0
         proc, problem = None, ""
         try:
             with open(log_path, "a", encoding="utf-8") as log:
@@ -219,10 +236,13 @@ class Recorder:
         if proc:  # ended before it is called failed, so that it cannot start recording later
             proc.kill()
             proc.wait(timeout=10)
-        s = self._load(s.id)
-        s.state, s.ended = "failed", datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if before:
+            s = before  # still cut off: it keeps its recording and "Finish the report"
+        else:
+            s = self._load(s.id)
+            s.state, s.ended = "failed", datetime.now(timezone.utc).isoformat(timespec="seconds")
         session._save(self.root, s)
-        said = problem or _last_line(log_path) or "the recorder did not start"
+        said = problem or _last_line(log_path, logged) or "the recorder did not start"
         raise (Busy if proc and proc.returncode == 3 else RuntimeError)(said)
 
     def stop(self, sid: str) -> None:
@@ -317,7 +337,7 @@ class Recorder:
         s, running = self._current(self._load(sid), now)
         folder = store.raw_dir(self.root, sid)
         started = datetime.fromisoformat(s.started)
-        watched = health(folder, started, now)
+        watched = health(folder, datetime.fromisoformat(s.launched or s.started), now)  # quiet while cut off
         alert = tip = None
         if not building and s.state in LIVE_STATES:
             if not running:
