@@ -697,3 +697,11 @@ def test_a_session_deleted_meanwhile_gives_a_new_one(data, recorders, monkeypatc
     monkeypatch.setattr(recording.session, "readable_sessions", lambda root: listed)
     s = recorders().start("Demo Seminar", None)
     assert store.load(data, s.id).state == "recording" and s.started != old.started
+
+
+def test_rebuilding_while_the_runner_still_shares_its_link_ends_as_done(data, recorders):
+    s = make_session(data, state="done", runner="alive")
+    rec = recorders()
+    rec.finish(s.id)
+    wait_until(lambda: not rec.building())
+    assert state(data, s.id) == "done"

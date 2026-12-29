@@ -431,8 +431,11 @@ class Recorder:
                     **session.child_options(self.root))
             self._keep(proc)
             self._building.add(sid)
-            s.state = "finishing"  # on disk, so that the command line doesn't carry it on meanwhile
-            session._save(self.root, s)
+            # on disk, so that the command line doesn't carry it on meanwhile. A live runner (one still sharing its
+            # link) stops that by itself, and its state is its own to write.
+            if not store.runner_alive(s):
+                s.state = "finishing"
+                session._save(self.root, s)
         threading.Thread(target=self._built, args=(sid, name, proc), daemon=True).start()
 
     def _built(self, sid: str, seminar: str, proc) -> None:

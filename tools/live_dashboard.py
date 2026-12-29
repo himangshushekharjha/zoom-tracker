@@ -1518,8 +1518,8 @@ def final_page(fm, live=False) -> str:
         for k, lbl, n, warn in fm["nums"])
     notes = "".join(f"<li>{_esc(n)}</li>" for n in fm.get("notes", ()))
     notes = f"<section class=card id=notes><h2>Notes</h2><ul>{notes}</ul></section>" if notes else ""
-    gaps = "".join(f"<p><b>{_esc(n)}</b></p>" for n in fm.get("not_recorded", ()))
-    gaps = f"<section class=card id=gaps>{gaps}</section>" if gaps else ""
+    gaps = "<br>".join(_esc(n) for n in fm.get("not_recorded", ()))
+    gaps = f"<section class=card id=gaps><p><b>{gaps}</b></p></section>" if gaps else ""
     chips = "".join(f"<button type=button class=gc data-g='{_esc(k)}' title='{_esc(t)}'>{_esc(txt)}</button>"
                     for k, txt, t in fm["gchips"])
     if live:
