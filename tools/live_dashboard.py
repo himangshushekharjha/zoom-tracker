@@ -621,7 +621,7 @@ def make_workbook(m: dict) -> bytes:
     # ---- Events -----------------------------------------------------------------------
     ev = [["Time", "Name", "Event"]]
     for t, k, n in m["events"]:
-        ev.append([C(local(t), "time_s"), n, m["leave_label"](n, t) if k == "leave" else m["ev_text"](k)])
+        ev.append([C(local(t), "time_s"), n, m["leave_label"](n, t) if k == "leave" else m["ev_text"](k, n, t)])
     events = X.Sheet("Events", ev, widths=[10, 28, 40], freeze=(1, 0), table="tEvents")
 
     # ---- Summary ----------------------------------------------------------------------
@@ -1578,7 +1578,6 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     started = max(since, meta["started"]) if meta.get("started") else None
     rec_gaps, not_recorded_lines = not_recorded([r for r in panel_all if r["_ts"] >= since], started, meta.get("ended"),
                                             meta.get("slept"), tz)
-    after_gap = {b: a for a, b in rec_gaps}  # first read after a gap -> when the gap began
     # "joined late" is measured from when the list was first read, if that was after `since`
     rec_start = min((r["_ts"] for r in panel_all if r["_ts"] >= since and good_read(r)), default=since)
     late_base = max(since, rec_start)
@@ -1593,6 +1592,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         return False
 
     panel = [r for r in panel_all if r["_ts"] >= since and r.get("status") == "ok"]
+    after_gap = {b: a for a, b in rec_gaps if b != rec_start}  # first read after a gap -> when the gap began
     ok_reads = [r for r in panel if read_complete(r)]
     ok_ids = {id(x) for x in ok_reads}
     # Zoom's own header count (expected) is the truth even when the row read was partial; a read whose header
@@ -1605,6 +1605,9 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     away_set = set(away_ts)
     full = [r for r in ok_reads if r["_ts"] not in away_set]  # away reads = unknown, not absent
     partial = [r for r in panel if id(r) not in ok_ids]
+    # a read a few rows short still shows who is there, but not who has gone
+    short = {r["_ts"] for r in full if r.get("expected") and len(r["items"]) < r["expected"] - 3}
+    sure_ts = max((r["_ts"] for r in full if r["_ts"] not in short), default=None)
     tiles = [r for r in tiles_all if r["_ts"] >= since and r.get("status") == "ok"]
 
     stats = defaultdict(lambda: {"present": 0.0, "camera": 0.0, "unmuted": 0.0, "speak": 0.0, "turns": 0,
@@ -1805,12 +1808,15 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     for name in stats:
         stat_keys[chat_key(name)].append(name)
     matched_keys = {k for k in chats if k in stat_keys}
-    present_now = {display(ident_key(person(i))) for i in full[-1]["items"]} if full else set()
-    no_chat_now = sorted(n for n in present_now if chat_key(n) not in chat_keys)
-    n_chat_seen = sum(1 for k in matched_keys for n in stat_keys[k] if stats[n]["present"] > 0)
 
     # ---- joins & leaves ------------------------------------------------------------
-    sets = [{display(ident_key(person(i))) for i in r["items"]} for r in full]
+    listed = [{display(ident_key(person(i))) for i in r["items"]} for r in full]
+    sets = []
+    for r, names in zip(full, listed):
+        sets.append(names | sets[-1] if sets and r["_ts"] in short else names)
+    present_now = set(sets[-1]) if sets else set()
+    no_chat_now = sorted(n for n in present_now if chat_key(n) not in chat_keys)
+    n_chat_seen = sum(1 for k in matched_keys for n in stat_keys[k] if stats[n]["present"] > 0)
     events = []  # (ts, "join"|"rejoin"|"leave", name)
     seen_ever = set(sets[0]) if sets else set()
     for idx in range(1, len(full)):
@@ -1829,11 +1835,22 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     # someone last seen in the read before a gap left at some time during it, not at that minute
     before_gap = {max(r["_ts"] for r in ok_reads if r["_ts"] <= a): b
                   for a, b in rec_gaps if any(r["_ts"] <= a for r in ok_reads)}
+    for r, nxt in zip(full, full[1:]):  # likewise before reads too short to show who had gone
+        sure = next((x["_ts"] for x in full if x["_ts"] > r["_ts"] and x["_ts"] not in short), None)
+        if nxt["_ts"] in short and sure:
+            before_gap.setdefault(r["_ts"], sure)
     for idx in range(1, len(full)):
         a = full[idx - 1]["_ts"]
         if a in before_gap:
             said = f"left between {a.astimezone(tz):%H:%M} and {before_gap[a].astimezone(tz):%H:%M}"
             move_label.update({(n, t): said for t, k, n in events if k == "leave" and t == full[idx]["_ts"]})
+    for t, k, n in events:
+        if k != "leave" or (n, t) in move_label:
+            continue
+        idx = next(i for i, r in enumerate(full) if r["_ts"] == t)
+        j = next((i for i in range(idx - 1, -1, -1) if n in listed[i]), None)
+        if j is not None and j < idx - 1:
+            move_label[(n, t)] = f"left between {full[j]['_ts'].astimezone(tz):%H:%M} and {t.astimezone(tz):%H:%M}"
     for t, k, n, label in breakout_events(away_ts, rooms_reads, [(r["_ts"], st) for r, st in zip(full, sets)],
                                           lambda x: display(ident_key(person(x))),
                                           [(t, n) for t, k, n in events if k == "leave"]):
@@ -1955,7 +1972,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         # first seen after a gap that began early: they may have been there in time
         if s["first"] and s["first"] > late_cut and not (s["first"] in after_gap and after_gap[s["first"]] <= late_cut):
             tags.append("late")
-        if s["last"] and last_full_ts and (last_full_ts - s["last"]).total_seconds() > 180:
+        if s["last"] and sure_ts and (sure_ts - s["last"]).total_seconds() > 180:
             tags.append("early")
         if s["hand_n"]:
             tags.append("raised")
@@ -2206,14 +2223,14 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         return max((room_last[k] for k in [chat_key(z) for z in p["zoom"]] + [chat_key(p["name"])] if k in room_last),
                    default=None)
 
-    jl = join_leave(people, late_base, breakout, in_now, final, last_seen, last_full_ts, group_text, fmt_t,
-                    not_read=rec_gaps, before_gap=before_gap, after_gap=after_gap)
+    jl = join_leave(people, late_base, breakout, in_now, final, last_seen, sure_ts, group_text, fmt_t,
+                    not_read=rec_gaps + [(t, t) for t in short], before_gap=before_gap, after_gap=after_gap)
 
     rows = table_rows(people, gm, jl, in_now, final, {k: w for k, (_, w) in waits.items()}, cam_now_p,
                       lambda q: details(q["primary"], q["stats"], q["zoom"]), fmt_t, found)
     ev_li = "".join(
         f"<li><span class=tm>{fmt_t(t)}</span><b>{esc(n)}</b><span>"
-        f"{esc(leave_label(n, t)) if k == 'leave' else EV_TXT[k][1]}</span></li>" for t, k, n in events)
+        f"{esc(leave_label(n, t) if k == 'leave' else move_label.get((n, t), EV_TXT[k][1]))}</span></li>" for t, k, n in events)
     if chat_ok and chats:
         chat_note = f"{sum(len(g['msgs']) for g in chats.values())} chat messages."
         chat_list = "".join(
@@ -2301,7 +2318,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         kpis=kpi_rows, insights=ins_txt, order=order, groups=gm, persons=persons, notes=fm["notes"], total_speak=total_speak, chats=chats,
         stat_keys=stat_keys, events=events, room_spans=room_spans,
         rooms_last=rooms_reads[-1] if rooms_reads else None,
-        leave_label=leave_label, ev_text=lambda k: EV_TXT[k][1], room_label=room_label, chat_key=chat_key))
+        leave_label=leave_label, ev_text=lambda k, n, t: move_label.get((n, t), EV_TXT[k][1]), room_label=room_label, chat_key=chat_key))
     xlsx_b64 = base64.b64encode(xlsx_bytes).decode("ascii")
     if export is not None:
         export["xlsx"] = xlsx_bytes

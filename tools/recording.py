@@ -123,7 +123,7 @@ def health(session_dir: Path, started: datetime, now: datetime, tz=timezone.utc,
     elif (now - max(good[0] if good else started, started)).total_seconds() > ALERT_AFTER:
         alert = _why_not_read(panel, started)
         if not alert:  # slow: what can be fixed still gets said
-            tip = _to_fix(session_dir, started, now, gave_up) or SLOW
+            tip = _to_fix(session_dir, started, now, gave_up) or _chat_gave_up(gave_up, tz) or SLOW
     if not alert and not tip:
         tip = _other_problem(session_dir, panel, started, now, tz, gave_up)
     return {"last_good": good[1]["ts"] if good else None, "alert": alert, "tip": tip}
@@ -192,9 +192,11 @@ def _other_problem(session_dir: Path, panel: _Tail, started: datetime, now: date
         if (not rooms or (now - rooms[0]).total_seconds() > ROOMS_STALE_AFTER
                 or rooms[1].get("status") == "window_closed"):
             return BREAKOUT_TIP
-    if "record_chat" in gave_up:
-        return CHAT_GAVE_UP.format(_hhmm(gave_up["record_chat"], tz))
-    return None
+    return _chat_gave_up(gave_up, tz)
+
+
+def _chat_gave_up(gave_up: dict, tz) -> str | None:
+    return CHAT_GAVE_UP.format(_hhmm(gave_up["record_chat"], tz)) if "record_chat" in gave_up else None
 
 
 def _closed_up(record: dict) -> bool:

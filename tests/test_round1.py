@@ -1,9 +1,11 @@
 """Fix round 1 of the page's messages and the report: cases where they said something false. Made-up data."""
+import io
 import json
 import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import zipfile
 import pytest
 
 from test_problems import (CHAT, CLOSED_UP, NOW, SLOW, STARTED, TOOLS, bad, health, read, rooms, said)  # noqa: F401
@@ -198,3 +200,56 @@ def test_asleep_only_when_the_sleep_covers_most_of_the_gap(sleep, asleep):
     records = [{"ts": at(m), "status": "ok", "items": ["x"], "expected": 1} for m in [*range(11), *range(52, 61)]]
     lines = rawnames.not_recorded(records, T0, T0 + timedelta(hours=1), [[at(sleep[0]), at(sleep[1])]], IST)[1]
     assert lines == ["Not recorded: 19:10-19:52" + (" (the PC was asleep)." if asleep else ".")]
+
+
+# review of the fixes ----------------------------------------------------------------------------------
+
+def test_a_list_closed_at_the_start_gives_nobody_a_joined_between(tmp_path):
+    reads = [(m, ["Ann", "Bob"]) for m in range(12, 41)]
+    raw = three_people(tmp_path, reads)
+    closed = "".join(json.dumps({"ts": at(m), "status": "no_list", "items": []}) + "\n" for m in range(12))
+    (raw / "panel.jsonl").write_text(closed + (raw / "panel.jsonl").read_text(), encoding="utf-8")
+    page, export = report(raw)
+    assert "oined between" not in shown(page)
+
+
+def test_the_event_list_and_workbook_use_the_same_join_words(tmp_path):
+    reads = [(m, ["Ann", "Bob"]) for m in (0, 1)] + [(m, ["Ann", "Bob", "Cy"]) for m in range(20, 41)]
+    page, export = report(three_people(tmp_path, reads))
+    assert shown(page).count("joined between 19:01 and 19:20") >= 2   # the person's chip and the event list
+    book = zipfile.ZipFile(io.BytesIO(export["xlsx"]))
+    cells = " ".join(book.read(n).decode("utf-8") for n in book.namelist())
+    assert "joined between 19:01 and 19:20" in cells
+
+
+CROWD = [f"Person{a}{b} Demo" for a in "ABCDEFGHI" for b in "abcdefghi"]  # 81
+
+
+def crowd(tmp_path, spans):
+    """spans = [(minutes, how many of the 81 rows were read)]."""
+    raw = session_folder(tmp_path, [])
+    (raw / "panel.jsonl").write_text("".join(json.dumps(
+        {"ts": at(m), "status": "ok", "items": [f"{n}, Video on" for n in CROWD[:rows]], "expected": 81,
+         "read_s": 1.0}) + "\n" for minutes, rows in spans for m in minutes), encoding="utf-8")
+    return raw
+
+
+def test_rows_missing_from_a_read_are_not_people_leaving(tmp_path):
+    page, export = report(crowd(tmp_path, [(range(0, 21), 81), (range(21, 61), 66)]))
+    text = shown(page)
+    assert "Left early · left" not in text and not re.search(r"Left \d\d:\d\d|left the room|In and out ·", text)
+    assert not [e for e in export["events"] if e[2].startswith("left")]
+    assert export["here_now"] in (None, 81)
+
+
+def test_someone_who_did_leave_around_short_reads_has_no_exact_time(tmp_path):
+    page, export = report(crowd(tmp_path, [(range(0, 21), 81), (range(21, 31), 66), (range(31, 61), 80)]))
+    text = shown(page)
+    assert "Left between 19:20 and 19:31" in text and "Left 19:20" not in text
+    gone = [e for e in export["events"] if e[1] == CROWD[80]]
+    assert [e[2] for e in gone] == ["left between 19:20 and 19:31"]
+
+
+def test_slow_reading_does_not_hide_that_chat_gave_up(tmp_path):
+    gave_up = {"record_chat": (NOW - timedelta(seconds=600)).isoformat()}
+    assert said(health(tmp_path, [read(200)], gave_up=gave_up))[1].startswith("Chat stopped recording")
