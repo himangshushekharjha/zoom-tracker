@@ -206,6 +206,17 @@ def _stops_soon(until: str | None, began: datetime, now: datetime) -> str | None
     return None
 
 
+def gave_up_lines(gave_up: dict | None, tz) -> list:
+    """What a finished recording says about the parts that gave up. The live page part loses nothing."""
+    gave_up, said = gave_up or {}, []
+    if "record_raw" in gave_up:
+        said.append(f"The Participants list stopped recording at {_hhmm(gave_up['record_raw'], tz)}.")
+    if "record_chat" in gave_up:
+        rest = "" if said else " Everything else was recorded."
+        said.append(f"Chat stopped recording at {_hhmm(gave_up['record_chat'], tz)}.{rest}")
+    return said
+
+
 def last_read(session_dir: Path) -> datetime | None:
     """When the Participants list was last looked at, well or not."""
     newest = _tail(session_dir / "panel.jsonl").newest

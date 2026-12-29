@@ -262,7 +262,7 @@ def test_report_routes_serve_the_newest_files(app):
     assert app.get(f"/report/{sid}/html").body == b"<p>older</p>"  # never the email copy
     listed = app.get("/api/sessions").json["sessions"]
     assert listed == [{"id": sid, "seminar": "Demo Seminar", "date": "2026-01-07", "time": "15:00",
-                       "state": "done", "files": {"html": True, "xlsx": True, "live": True, "email": True}}]
+                       "state": "done", "files": {"html": True, "xlsx": True, "live": True, "email": True}, "notes": []}]
 
 
 def test_report_paths_cannot_escape(app):
@@ -346,7 +346,7 @@ def test_full_flow_with_stand_in_recorder(app):
                                         "columns": preview["columns"]}).json["saved"] == 2
     empty = app.get("/api/state").json
     assert empty == {"zoom": {"state": "ready", "message": "Zoom is ready."}, "active": None,
-                     "stopped": False, "seminars": ["Demo Seminar"], "last_seminar": None}
+                     "stopped": False, "seminars": ["Demo Seminar"], "last_seminar": None, "carries": None}
     assert not app.checker.paused
     started = app.post("/api/start", {"seminar": "Demo Seminar", "until": None})
     assert started.status == 200
@@ -601,3 +601,42 @@ def test_a_report_file_deleted_while_it_is_looked_for_is_skipped(app, monkeypatc
     listed = app.get("/api/sessions")
     assert listed.status == 200 and listed.json["sessions"][0]["files"]["xlsx"] is False
     assert app.get(f"/report/{sid}/xlsx").status == 404
+
+
+# what a finished row says, and what Start would do -------------------------------------------------------
+
+def stopped_session(app, **kwargs):
+    s = make_session(app.root, state="done")
+    for key, value in kwargs.items():
+        setattr(s, key, value)
+    store.save(app.root, s)
+    out = store.report_dir(app.root, s.id)
+    out.mkdir(parents=True)
+    (out / "report.html").write_text("<p>final report</p>", encoding="utf-8")
+    (store.raw_dir(app.root, s.id) / "panel.jsonl").write_text("", encoding="utf-8")
+    return s, out
+
+
+def test_a_finished_row_says_what_was_not_recorded(app):
+    s, out = stopped_session(app, utc_offset_min=330, gave_up={"record_chat": "2026-01-07T14:10:00+00:00"})
+    (out / "live.json").write_text(json.dumps({"not_recorded": ["Not recorded: 19:40-20:00."]}), encoding="utf-8")
+    assert app.get("/api/sessions").json["sessions"][0]["notes"] == [
+        "Not recorded: 19:40-20:00.", "Chat stopped recording at 19:40. Everything else was recorded."]
+
+
+@pytest.mark.parametrize("gave_up,notes", [
+    ({"record_raw": "2026-01-07T14:10:00+00:00"}, ["The Participants list stopped recording at 19:40."]),
+    ({"live_dashboard": "2026-01-07T14:10:00+00:00"}, []),    # the report is built from the raw files anyway
+    (None, []),
+])
+def test_a_row_only_mentions_what_was_lost(app, gave_up, notes):
+    stopped_session(app, utc_offset_min=330, gave_up=gave_up)
+    assert app.get("/api/sessions").json["sessions"][0]["notes"] == notes
+
+
+@pytest.mark.parametrize("ago,carries", [(10, True), (70, False)])
+def test_the_page_is_told_that_start_would_carry_on(app, ago, carries):
+    s, _ = stopped_session(app, ended=(datetime.now(timezone.utc) - timedelta(minutes=ago)).isoformat())
+    assert app.get("/api/state?seminar=demo++seminar").json["carries"] == ("demo seminar" if carries else None)
+    assert app.get("/api/state?seminar=Other").json["carries"] is None
+    assert app.get("/api/state").json["carries"] is None

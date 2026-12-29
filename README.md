@@ -31,7 +31,9 @@ sessions started from the command line and for recordings in plain date folders.
 
 - `--until` earlier than now means tomorrow. Without `--until` it stops 12 hours after you start it.
 - Each run gets its own folder, `data/raw/<session>/`, where `<session>` is `<date>-<HHMM>-<seminar>`.
-  If a run is cut off (crash, power cut), starting the same seminar again within 12 hours continues it.
+  If a run is cut off (crash, power cut), starting the same seminar again within 12 hours continues it. Starting it
+  again within an hour after it ended (Stop or its stop time) also carries on: same folder, one rebuilt report. The
+  web page says so before you press Start.
 - One session at a time. While a runner is still alive, including while it keeps the share link up after
   stopping, a second start is refused: run `stop_session.ps1` first.
 - The PC is kept from sleeping while the session runs.
@@ -55,6 +57,26 @@ Zoom-name symbol already shows one (a co-host who is a group's communicator stay
 - During breakouts: **Breakout Rooms** window open, with **every room expanded by hand**.
 
 Only programs named `Zoom` are read. A second meeting inside Citrix or another remote desktop is ignored.
+
+## What the web page tells you while recording
+
+One message at a time, the most serious first. It goes away by itself once solved, and the browser tab says
+**NOT RECORDING** or **CHECK ZOOM** meanwhile. There is no sound or pop-up, so look at the tab now and then.
+
+| When | The page says |
+| --- | --- |
+| The recording process is gone | Recording has stopped. Press Stop, then Start again. |
+| The list recorder gave up after its restarts | Names stopped being recorded at 19:40. Press Stop, then Start again. |
+| No complete list for 2 minutes | why: the meeting seems to have ended, Zoom is minimised, the list is closed or hides people, too few rows can be read, or Zoom is only slow ("Still trying") |
+| Chat stopped, or closed for 5 minutes | Chat is not being recorded. Open Chat in Zoom. |
+| A breakout room isn't expanded | Some breakout rooms are closed up. In the Breakout Rooms window, click the arrow next to each room. |
+| The numbers on the page are over 3 minutes old | Numbers are from 19:04. Recording goes on. |
+
+Five minutes before a stop time the page says "Stops at 21:30."
+
+A time of more than 3 minutes without a complete reading of the list is named at the top of the report and under the
+finished session ("Not recorded: 19:40-20:00.", with "the PC was asleep" when that was seen). It isn't counted as
+time present, and nobody is marked as having left because of it.
 
 ## Class list (roster)
 
@@ -182,7 +204,7 @@ With `auto = true` the report is emailed when a session ends. `--email` forces i
 | --- | --- |
 | Nobody is recorded | Open Participants, un-minimise Zoom, then check `data/raw/<session>/logs/record_raw.log` |
 | No breakout data | Open the Breakout Rooms window and expand every room |
-| No chat | Open the Chat panel. It is read at the start, every 20 minutes and at the end |
+| No chat | Open the Chat panel. It is read at the start, every 20 minutes, when you open it after it was closed, and at the end |
 | Share link doesn't open | Wait, or use `http://127.0.0.1:8765` on the same PC |
 | Someone shows as "Not on roster" or in Notes | Press **Same person** on the web page (or add their Zoom name to `aliases`), then rebuild the report |
 

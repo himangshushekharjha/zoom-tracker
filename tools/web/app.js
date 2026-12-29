@@ -83,7 +83,7 @@ async function poll() {
   try {
     let state = null, sessions = null, problem = '', answered = true;
     try {
-      state = await get('/api/state');
+      state = await get('/api/state?seminar=' + encodeURIComponent(seminarName()));
     } catch (e) {
       problem = said(e);
       answered = e.status !== 0 && e.status !== 403;
@@ -256,7 +256,9 @@ function render() {
   ui.mode = mode;
   ui.alarm = alarm;
   const off = (mode === 'recording' && !!active.alert) || (!locked && ui.state.stopped);
-  const heading = off ? 'NOT RECORDING' : {recording: 'Recording', building: 'Building your report'}[mode];
+  const check = mode === 'recording' && !!active.tip;  // the page may sit behind Zoom: the tab says so
+  const heading = off ? 'NOT RECORDING' : check ? 'CHECK ZOOM'
+    : {recording: 'Recording', building: 'Building your report'}[mode];
   const wanted = heading ? heading + ' - Zoom Tracker' : 'Zoom Tracker';
   if (document.title !== wanted) document.title = wanted;
 }
@@ -296,7 +298,8 @@ function renderRecording(a) {
   text($('rec-elapsed'), duration(a.elapsed_s));
   // the banner already says "Not recording"
   note($('rec-alert'), a.alert && a.alert.replace(/^Not recording: (.)/, (_, first) => first.toUpperCase()));
-  note($('rec-tip'), a.tip && 'Tip: ' + a.tip);
+  note($('rec-tip'), a.tip);
+  note($('rec-stops'), a.stops);
   text($('rec-here'), count(a.here_now));
   text($('rec-last'), clockTime(a.last_good));
   $('rec-nolist').hidden = !(a.joined !== null && a.not_joined === null);
@@ -396,6 +399,7 @@ function pastRow(s) {
   about.append(make('p', 'title', title(s)), make('p', 'hint', `${niceDate(s.date)}, ${s.time}`));
   if (!news && STATUS[s.state]) about.append(make('p', 'hint strong', STATUS[s.state]));
   else if (!news && !s.files.html) about.append(make('p', 'hint', 'No report.'));
+  for (const line of s.notes || []) about.append(make('p', 'hint strong', line));
   row.append(about);
   if (s.state === 'finishing') return row;
   if (ui.confirmDelete === s.id) {
@@ -1016,7 +1020,13 @@ function renderStart(mode) {
   let hint = '';
   if (starting) hint = 'This can take up to a minute.';
   else if (!name) hint = 'Type the seminar name (step 1) to start.';
-  else if (list.savedFor === name && !list.saved && !hasDraft()) hint = "No class list: the report won't show who didn't join.";
+  else {
+    const said = [];
+    // "stopped" says the same in its own words
+    if (ui.state.carries === name && !ui.state.stopped) said.push("Carries on this evening's recording.");
+    if (list.savedFor === name && !list.saved && !hasDraft()) said.push("No class list: the report won't show who didn't join.");
+    hint = said.join(' ');
+  }
   text($('start-note'), hint);
   // nothing is recorded yet, so this Stop doesn't ask first
   const active = ui.state.active;

@@ -137,3 +137,14 @@ def test_stop_is_reachable_while_starting_and_the_chat_warning_stays_beside_stop
     line = "Press Stop before you end the Zoom meeting, so the last chat messages are saved."
     assert line in recording_box[:recording_box.index('id="stop-confirm"')]
     assert 'id="start-stop"' in html[html.index('id="box-start"'):html.index('id="box-recording"')]
+
+
+def test_the_page_shows_one_problem_and_marks_the_tab():
+    script, page = read("app.js"), read("index.html")
+    assert "'/api/state?seminar=' + encodeURIComponent(seminarName())" in script
+    assert "Carries on this evening's recording." in script
+    assert "'Tip: '" not in script and "note($('rec-tip'), a.tip)" in script
+    assert "note($('rec-stops'), a.stops)" in script and "CHECK ZOOM" in script
+    assert "s.notes" in script
+    banner = page[page.index('id="rec-banner"'):page.index('id="rec-alert"')]
+    assert 'id="rec-stops"' in banner

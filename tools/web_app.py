@@ -162,6 +162,29 @@ def _stopped_by_itself(app, interrupted: list, sessions: list):
     return newest if datetime.now(timezone.utc) - last < JUST_STOPPED else None
 
 
+def _carries_on(app, sessions: list, seminar: str) -> bool:
+    found = session.resumable(sessions, seminar, datetime.now(timezone.utc))
+    return bool(found) and not app.recorder.building(found.id)
+
+
+def _notes(app, s) -> list:
+    """What wasn't recorded (worked out when the report was built) and what gave up."""
+    path = store.report_dir(app.root, s.id) / "live.json"
+    try:
+        stamp = _stamp(path)
+        kept = app.notes.get(s.id)  # the page asks every few seconds
+        if not kept or kept[0] != stamp:
+            lines = []
+            if stamp:
+                live = json.loads(store._retry(lambda: path.read_text(encoding="utf-8")))
+                lines = [str(x) for x in live.get("not_recorded") or []]
+            app.notes[s.id] = kept = stamp, lines
+        lines = kept[1]
+    except (OSError, ValueError, AttributeError, TypeError):
+        lines = []
+    return lines + recording.gave_up_lines(s.gave_up, zone(s.utc_offset_min))
+
+
 def get_state(app, query, body):
     try:
         active = _active_status(app)
@@ -170,7 +193,10 @@ def get_state(app, query, body):
         stopped = None if active else _stopped_by_itself(app, interrupted, sessions)
         # the name box is filled from this: the alert's "carry on" must start the recording it is about
         named = stopped or next((s for s in sessions if s.seminar.strip()), None)
+        asked = " ".join(query.get("seminar", [""])[0].split())[:MAX_SEMINAR]
         return {
+            # the name that was asked about, if Start would carry that seminar on
+            "carries": asked if asked and not active and _carries_on(app, sessions, asked) else None,
             "zoom": app.checker.latest(),
             "active": active,
             "stopped": stopped is not None,
@@ -195,7 +221,8 @@ def get_sessions(app, query, body):
         if state == "failed" and _failed_start(app.root, s):
             continue
         files = {kind: _report_file(app.root, s.id, kind) is not None for kind in ("html", "xlsx", "live", "email")}
-        found.append({**_summary(s, state), "files": files})
+        notes = [] if state in recording.LIVE_STATES else _notes(app, s)
+        found.append({**_summary(s, state), "files": files, "notes": notes})
     return {"sessions": found}
 
 
@@ -616,6 +643,7 @@ class App(ThreadingHTTPServer):
         self.last_request = time.monotonic()
         self._paused = None
         self.attendance = {}  # session id -> (the files it came from, the last answer)
+        self.notes = {}       # session id -> (the report's live.json it came from, its lines)
         self._closed = threading.Event()
         super().__init__(("127.0.0.1", 0), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
