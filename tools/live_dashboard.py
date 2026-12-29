@@ -907,7 +907,7 @@ JL_CHIPS = (("all", "All"), ("early", "Left early"), ("late", "Joined late"), ("
 
 
 def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of, fmt_t, grace_s=180.0,
-               not_read=()) -> dict:
+               not_read=(), before_gap=None) -> dict:
     """The 'Joins & leaves' model from merged people: rows with status early | late | inout | stay | in, chip counts
     and the default chip. last_seen(person) = latest sighting in the main list or a breakout room; end = last complete
     list read of the session. Left early = last seen more than grace_s before `end`."""
@@ -928,7 +928,7 @@ def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of,
             st, text = "stay", "In a breakout room"
         elif end and p["present"] > 0 and (end - seen).total_seconds() > grace_s:
             after = bool(breakout and breakout[0] <= seen <= breakout[1] + timedelta(seconds=grace_s))
-            st, text = "early", f"Left early · left {fmt_t(seen)}" + (" (after breakouts)" if after else "")
+            st, text = "early", ""
         elif p["first"] > late_cut:
             st, text = "late", "Joined late"
         elif gaps >= 2:
@@ -937,8 +937,12 @@ def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of,
             st, text = "in", "In the meeting"
         else:
             st, text = "stay", "Stayed"
+        gone = (before_gap or {}).get(seen)
         rows.append(dict(p=p, name=p["name"], kind=p["kind"], group=group_of(p), first=p["first"], last=seen,
-                         present=p["present"], gaps=gaps, status=st, text=text, after=after, room=room))
+                         present=p["present"], gaps=gaps, status=st, text=text, after=after, room=room,
+                         left=f"between {fmt_t(seen)} and {fmt_t(gone)}" if gone else fmt_t(seen)))
+        if st == "early":
+            rows[-1]["text"] = f"Left early · left {rows[-1]['left']}" + (" (after breakouts)" if after else "")
     counts = {"all": len(rows)}
     for k, _ in JL_CHIPS[1:]:
         counts[k] = sum(1 for r in rows if r["status"] == k)
@@ -1336,7 +1340,7 @@ def table_rows(people, gm, jl, in_now, final, waits, cam_now, detail_of, fmt_t, 
         elif not p["staff"] and p["key"] in waits:
             status, warn = f"Hand up {wait_txt(waits[p['key']])}", True
         elif j and j["status"] == "early":
-            status, warn = f"Left {fmt_t(j['last'])}" + (" · after breakouts" if j.get("after") else ""), True
+            status, warn = f"Left {j.get('left') or fmt_t(j['last'])}" + (" · after breakouts" if j.get("after") else ""), True
         elif j and j["status"] == "late":
             status = f"Joined {fmt_t(j['first'])}"
         elif j and j["status"] == "inout":
@@ -1813,6 +1817,14 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                     events.append((full[idx]["_ts"], "leave", p))
         seen_ever |= cur
     move_label = {}  # (name, ts) -> label of a synthetic breakout event
+    # someone last seen in the read before a gap left at some time during it, not at that minute
+    before_gap = {max(r["_ts"] for r in ok_reads if r["_ts"] <= a): b
+                  for a, b in rec_gaps if any(r["_ts"] <= a for r in ok_reads)}
+    for idx in range(1, len(full)):
+        a = full[idx - 1]["_ts"]
+        if a in before_gap:
+            said = f"left between {a.astimezone(tz):%H:%M} and {before_gap[a].astimezone(tz):%H:%M}"
+            move_label.update({(n, t): said for t, k, n in events if k == "leave" and t == full[idx]["_ts"]})
     for t, k, n, label in breakout_events(away_ts, rooms_reads, [(r["_ts"], st) for r, st in zip(full, sets)],
                                           lambda x: display(ident_key(person(x))),
                                           [(t, n) for t, k, n in events if k == "leave"]):
@@ -2180,7 +2192,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                    default=None)
 
     jl = join_leave(people, late_base, breakout, in_now, final, last_seen, last_full_ts, group_text, fmt_t,
-                    not_read=rec_gaps)
+                    not_read=rec_gaps, before_gap=before_gap)
 
     rows = table_rows(people, gm, jl, in_now, final, {k: w for k, (_, w) in waits.items()}, cam_now_p,
                       lambda q: details(q["primary"], q["stats"], q["zoom"]), fmt_t, found)

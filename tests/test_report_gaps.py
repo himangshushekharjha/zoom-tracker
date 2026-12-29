@@ -53,7 +53,7 @@ def test_a_gap_is_at_the_top_and_nobody_left_because_of_it(tmp_path):
     assert export["not_recorded"] == ["Not recorded: 19:40-20:00."]
     for text in (shown(page), shown(export["email_html"])):
         assert text.index("Not recorded: 19:40-20:00.") < text.index("In Zoom")
-    assert "Left early ·" not in shown(page) and "In and out ·" not in shown(page)
+    assert not re.search(r"Left \d\d:\d\d|In and out", shown(page))
     rows = [dict(zip(export["people_header"], r)) for r in export["people"]]
     present = [v for r in rows for k, v in r.items() if "present" in k.lower()]
     assert present and all(50 <= float(v) <= 53 for v in present), present   # not 70: the gap isn't counted
@@ -65,7 +65,7 @@ def test_a_list_closed_at_the_start_makes_nobody_late(tmp_path):
     jl(raw / "panel.jsonl", closed + [json.loads(x) for x in (raw / "panel.jsonl").read_text().splitlines()])
     page, export = report(raw)
     assert export["not_recorded"] == ["Not recorded: 19:00-19:12."]
-    assert "Joined late" not in shown(page).split("Not recorded")[1].split("People")[1].split("More")[0]
+    assert not re.search(r"Joined \d\d:\d\d", shown(page))
 
 
 def test_a_recording_that_ends_long_before_stop_says_so(tmp_path):
@@ -92,13 +92,45 @@ def test_live_json_carries_the_lines_for_the_finished_row(tmp_path):
     assert json.loads((tmp_path / "live.json").read_text(encoding="utf-8"))["not_recorded"] == ["Last reading 19:30."]
 
 
-def test_a_person_seen_but_never_timed_does_not_stop_the_report(tmp_path):
-    """25 Nov: the final report crashed on somebody without a first and last time."""
+def test_a_person_matched_but_never_timed_does_not_stop_the_report(tmp_path):
+    """25 Nov: the final report crashed on somebody on the class list without a first and last time."""
     raw = recording(tmp_path, [(0, 30)], ended=30)
     jl(raw / "tiles.jsonl", [{"ts": at(1), "status": "ok", "tiles": ["Cara Demo, Active speaker"]}])
     jl(raw / "chat.jsonl", [{"ts": at(2), "sender": "Dev Demo", "time": "19:02", "text": "hello"}])
-    page, export = report(raw)
-    assert "Cara Demo" in shown(page) and export["xlsx"]
+    path = tmp_path / "demo.csv"
+    path.write_text("group,communicator,name,role,aliases,listed\n1,Ann Demo,Ann Demo,communicator,,yes\n"
+                    "1,Ann Demo,Cara Demo,member,,yes\n1,Ann Demo,Dev Demo,member,,yes\n", encoding="utf-8")
+    page, export = report(raw, roster=ld.rostermod.load_roster(path))
+    assert "Cara Demo" in shown(page) and "Dev Demo" in shown(page) and export["xlsx"]
+
+
+def three_people(tmp_path, reads):
+    """reads = [(minute, names)]: a good read with those people."""
+    raw = recording(tmp_path, [])
+    jl(raw / "panel.jsonl", [{"ts": at(m), "status": "ok", "items": [f"{n} Demo, Video on" for n in names],
+                              "expected": len(names), "read_s": 1.0} for m, names in reads])
+    return raw
+
+
+def test_two_gaps_do_not_make_anyone_in_and_out(tmp_path):
+    reads = [(m, ["Ann", "Bob"]) for m in [*range(0, 11), *range(20, 31), *range(40, 61)]]
+    page, export = report(three_people(tmp_path, reads))
+    assert export["not_recorded"] == ["Not recorded: 19:10-19:20, 19:30-19:40."]
+    assert "In and out" not in shown(page)
+
+
+def test_someone_who_left_during_a_gap_is_not_given_an_exact_time(tmp_path):
+    reads = [(m, ["Ann", "Bob", "Cy"] if m <= 40 else ["Ann", "Bob"]) for m in [*range(0, 41), *range(50, 71)]]
+    page, export = report(three_people(tmp_path, reads))
+    text = shown(page)
+    assert "Left between 19:40 and 19:50" in text and "Left 19:40" not in text
+    assert "left 19:40" not in text
+
+
+def test_someone_who_left_while_it_was_recorded_keeps_the_time(tmp_path):
+    reads = [(m, ["Ann", "Bob", "Cy"] if m <= 20 else ["Ann", "Bob"]) for m in [*range(0, 41), *range(50, 71)]]
+    text = shown(report(three_people(tmp_path, reads))[0])
+    assert "Left 19:20" in text and "between 19:20" not in text
 
 
 def test_the_report_has_no_developer_text(tmp_path):
