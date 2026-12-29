@@ -100,6 +100,20 @@ def test_session_dir_is_used_as_given(tmp_path, monkeypatch):
     assert sinks == [folder / "chat.jsonl"] and folder.is_dir()
 
 
+def test_a_past_stop_time_without_session_dir_stops_at_once(tmp_path, monkeypatch):
+    passes = []
+
+    def sleep(seconds):
+        raise RuntimeError("still recording")
+
+    monkeypatch.setattr(chat, "_safe_pass", lambda sink, label: passes.append(label))
+    monkeypatch.setattr(chat.time, "sleep", sleep)
+    monkeypatch.setattr("sys.argv", ["record_chat.py", "--until", "00:00", "--out", str(tmp_path),
+                                     "--stop-file", str(tmp_path / "STOP")])
+    assert chat.main() == 0
+    assert passes == ["final pass"]
+
+
 def test_default_interval_is_20_minutes():
     assert chat.DEFAULT_INTERVAL == 1200
 

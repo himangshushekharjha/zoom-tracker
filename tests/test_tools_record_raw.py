@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 spec = importlib.util.spec_from_file_location("tools_record_raw", TOOLS / "record_raw.py")
 rr = importlib.util.module_from_spec(spec)
@@ -83,3 +85,24 @@ def test_session_dir_is_used_as_given(tmp_path, monkeypatch):
                                      "--until", "2026-01-07T23:00:00+05:30"])
     assert mod.main() == 0
     assert used == [folder, folder] and folder.is_dir()
+
+
+@pytest.mark.parametrize("with_dir", [False, True])
+def test_a_past_stop_time(tmp_path, monkeypatch, with_dir):
+    """Without --session-dir a past HH:MM stops at once, as before; with it, it means tomorrow."""
+    reads = []
+
+    def sleep(seconds):
+        raise RuntimeError("still recording")
+
+    monkeypatch.setattr(rr, "tiles_loop", lambda *a: None)
+    monkeypatch.setattr(rr, "panel_step", lambda *a: reads.append(1))
+    monkeypatch.setattr(rr.time, "sleep", sleep)
+    where = ["--session-dir", str(tmp_path / "s")] if with_dir else ["--out", str(tmp_path)]
+    monkeypatch.setattr("sys.argv", ["record_raw.py", "--until", "00:00", "--stop-file", str(tmp_path / "STOP"), *where])
+    if with_dir:
+        with pytest.raises(RuntimeError, match="still recording"):
+            rr.main()
+    else:
+        assert rr.main() == 0
+    assert reads == [1]

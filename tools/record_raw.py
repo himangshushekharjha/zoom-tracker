@@ -27,7 +27,7 @@ import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rawnames import parse_rooms, person  # noqa: E402
-from timeutil import parse_until  # noqa: E402
+from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 HEADER_RE = r"^Participants\s*\(\d+\)"
@@ -275,7 +275,7 @@ def panel_step(out_dir: Path, verbose: bool, last_status):
 
 def _run() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--until", default="22:05", help="HH:MM IST (tomorrow if already past), or ISO with offset")
+    ap.add_argument("--until", default="22:05", help="HH:MM IST (if already past: stop at once, or tomorrow with --session-dir), or ISO with offset")
     ap.add_argument("--interval", type=float, default=10.0)
     ap.add_argument("--rooms-interval", type=float, default=30.0)
     ap.add_argument("--tiles-interval", type=float, default=3.0)
@@ -286,7 +286,7 @@ def _run() -> int:
     args = ap.parse_args()
 
     now = datetime.now(IST)
-    end = parse_until(args.until, now).astimezone(IST)
+    end = recorder_until(args.until, now, tomorrow=bool(args.session_dir)).astimezone(IST)
     out_dir = Path(args.session_dir) if args.session_dir else Path(args.out) / now.strftime("%Y-%m-%d")
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"recording to {out_dir} until {end:%H:%M} IST (Ctrl+C to stop)")

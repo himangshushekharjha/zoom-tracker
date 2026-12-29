@@ -49,6 +49,12 @@ def parse_until(text: str, now: datetime) -> datetime:
     return until if until > now else until + timedelta(days=1)
 
 
+def recorder_until(text: str, now: datetime, tomorrow: bool) -> datetime:
+    """parse_until, but with `tomorrow` False a past 'HH:MM' stays today, so the recorder stops at once."""
+    clock = _clock(text)
+    return parse_until(text, now) if tomorrow or clock is None else datetime.combine(now.date(), clock, now.tzinfo)
+
+
 def parse_since(text: str, day: date, tz: timezone) -> datetime:
     """'HH:MM' on `day` in `tz`, or ISO with offset."""
     clock = _clock(text)

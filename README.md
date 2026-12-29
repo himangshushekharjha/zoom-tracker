@@ -34,6 +34,8 @@ Join the meeting in Zoom, open the **Participants** panel, then:
 - One session at a time. While a runner is still alive, including while it keeps the share link up after
   stopping, a second start is refused: run `stop_session.ps1` first.
 - The PC is kept from sleeping while the session runs.
+- Closing the runner's window ends the recording and the share link at once, with no final report. Start the
+  same seminar again to continue it, or rebuild the report.
 
 To stop early, press Ctrl+C in that window or run `powershell -File tools\stop_session.ps1`.
 

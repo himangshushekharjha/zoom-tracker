@@ -25,7 +25,7 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from timeutil import parse_until  # noqa: E402
+from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 WM_MOUSEWHEEL = 0x020A
@@ -251,7 +251,7 @@ def _safe_pass(sink: Sink, label: str) -> None:
 
 def _run() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--until", default="22:05", help="HH:MM IST (tomorrow if already past), or ISO with offset")
+    ap.add_argument("--until", default="22:05", help="HH:MM IST (if already past: stop at once, or tomorrow with --session-dir), or ISO with offset")
     ap.add_argument("--interval", type=float, default=DEFAULT_INTERVAL, help="seconds between full passes")
     ap.add_argument("--out", default="data/raw")
     ap.add_argument("--session-dir", default=None, help="record into this folder (default: <out>/<today>)")
@@ -259,7 +259,7 @@ def _run() -> int:
     ap.add_argument("--stop-file", default="data/STOP", help="exit cleanly when this file exists")
     args = ap.parse_args()
     now = datetime.now(IST)
-    end = parse_until(args.until, now).astimezone(IST)
+    end = recorder_until(args.until, now, tomorrow=bool(args.session_dir)).astimezone(IST)
     out_dir = Path(args.session_dir) if args.session_dir else Path(args.out) / now.strftime("%Y-%m-%d")
     out_dir.mkdir(parents=True, exist_ok=True)
     sink = Sink(out_dir / "chat.jsonl")

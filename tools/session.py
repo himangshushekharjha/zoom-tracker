@@ -8,6 +8,7 @@ Each run records into its own folder, <data>/raw/<date>-<HHMM>-<seminar>, descri
 --session-id records into an existing one. Without it, a run of the same seminar that was cut off less than
 12 hours after it started is continued. Exit code 3: a runner is already alive; 2: no such session.
 --since defaults to the session's start; --until to 12 hours after it. The PC is kept awake while this runs.
+If this process is closed or killed, Windows ends everything it started (recorders, share link).
 
 Children run in their own process group: Ctrl+C reaches only this
 script, which asks them to stop through the STOP file and then ignores further Ctrl+C until the final
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import ctypes.wintypes as wt
 import os
 import re
 import shutil
@@ -230,6 +232,48 @@ def resumable(sessions, seminar: str, now: datetime):
             and now - datetime.fromisoformat(newest.started) < RESUME_WITHIN):
         return newest
     return None
+
+
+class _BasicLimits(ctypes.Structure):
+    _fields_ = [("PerProcessUserTimeLimit", wt.LARGE_INTEGER), ("PerJobUserTimeLimit", wt.LARGE_INTEGER),
+                ("LimitFlags", wt.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wt.DWORD),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", wt.DWORD), ("SchedulingClass", wt.DWORD)]
+
+
+class _ExtendedLimits(ctypes.Structure):
+    _fields_ = [("BasicLimitInformation", _BasicLimits), ("IoInfo", ctypes.c_ulonglong * 6),
+                ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
+def end_children_with_this_process(say=print):
+    """Put this process in a Windows job that kills all its members when the job's last handle closes, which
+    is when this process ends, however it ends. Everything it starts from now on is a member. Children have
+    their own hidden consoles, so closing the runner's window would otherwise leave them recording and sharing.
+    Returns the job handle (never close it) or None; never fatal."""
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.argtypes, k.CreateJobObjectW.restype = [ctypes.c_void_p, wt.LPCWSTR], wt.HANDLE
+        k.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+        k.SetInformationJobObject.restype = wt.BOOL
+        k.AssignProcessToJobObject.argtypes, k.AssignProcessToJobObject.restype = [wt.HANDLE, wt.HANDLE], wt.BOOL
+        k.GetCurrentProcess.argtypes, k.GetCurrentProcess.restype = [], wt.HANDLE
+        k.CloseHandle.argtypes, k.CloseHandle.restype = [wt.HANDLE], wt.BOOL
+        job = k.CreateJobObjectW(None, None)  # not inheritable
+        if not job:
+            raise ctypes.WinError(ctypes.get_last_error())
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not (k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))  # 9: extended limits
+                and k.AssignProcessToJobObject(job, k.GetCurrentProcess())):
+            error = ctypes.WinError(ctypes.get_last_error())
+            k.CloseHandle(job)
+            raise error
+        return job
+    except (AttributeError, OSError) as e:  # AttributeError: not Windows
+        say(f"WARNING: closing this window may leave the recorders and share link running ({e})")
+        return None
 
 
 def set_execution_state(flags: int) -> int:
@@ -506,4 +550,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    end_children_with_this_process()  # here only: a caller of main() must not be put in the job
     raise SystemExit(main())

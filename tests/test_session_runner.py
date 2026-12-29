@@ -1,12 +1,13 @@
 """session.py runs one session folder per run. The children here are stand-ins: no Zoom, no network."""
-import importlib.util
 import json
-import os
+import shutil
 import signal
+import subprocess
 import sys
 import textwrap
+import time
 from argparse import Namespace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import psutil
@@ -394,3 +395,104 @@ def test_live_loop_until_may_be_past_midnight(tmp_path, monkeypatch, until, roun
     assert ld.main(["--raw", str(data / "raw"), "--session", sid, "--since", start, "--until", until,
                     "--loop", "1", "--stop-file", str(stop)]) == 0
     assert len(built) == rounds
+
+
+# ---- the runner dies: nothing it started may stay behind (real processes) -----------------------
+
+# Each stand-in notes its own pid and its parent's (the venv launcher), then waits for STOP.
+LINGER = """
+import os, sys, time
+from pathlib import Path
+
+name, data = Path(sys.argv[0]).stem, Path.cwd()
+(data / "pids").mkdir(exist_ok=True)
+(data / "pids" / f"{name}.{os.getpid()}.tmp").write_text(f"{os.getpid()} {os.getppid()}")
+os.replace(data / "pids" / f"{name}.{os.getpid()}.tmp", data / "pids" / f"{name}.{os.getpid()}")
+if name == "tunnel":
+    print("https://made-up-demo.trycloudflare.com", flush=True)
+end = time.monotonic() + 60
+while time.monotonic() < end and ("--final" not in sys.argv and not (data / "STOP").exists()):
+    time.sleep(0.1)
+"""
+EVERY_CHILD = ["live_dashboard", "record_chat", "record_raw", "serve_file", "tunnel"]
+
+
+def wait_until(condition, seconds=30):
+    end = time.monotonic() + seconds
+    while not (found := condition()):
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.1)
+    return found
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects")
+def test_killing_the_runner_ends_every_child(tmp_path):
+    tools, data = tmp_path / "tools", tmp_path / "data"
+    tools.mkdir()
+    data.mkdir()
+    for name in ("session", "session_store", "timeutil"):
+        shutil.copy(TOOLS / f"{name}.py", tools)
+    for name in ("record_raw", "record_chat", "live_dashboard", "serve_file"):
+        (tools / f"{name}.py").write_text(LINGER, encoding="utf-8")
+    (data / "tunnel").write_text(LINGER, encoding="utf-8")  # "cloudflared" is Python running ./tunnel
+    command = [sys.executable, str(tools / "session.py"), "--data", str(data), "--seminar", "Demo Seminar",
+               "--no-email", "--cloudflared", sys.executable, "--share-after", "0",
+               "--config", str(tmp_path / "none.toml")]
+    started, tracked = [], []
+
+    def start():
+        with open(tmp_path / f"runner{len(started)}.log", "w") as log:
+            started.append(subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT))
+
+    def children(known=()):
+        """{name: [processes]} for stand-ins not seen before, once all five have reported."""
+        files = [p for p in (data / "pids").glob("*") if p.suffix != ".tmp" and p.name not in known]
+        if sorted(p.stem for p in files) != EVERY_CHILD:
+            return None
+        found = {}
+        for p in files:
+            found[p.stem] = [psutil.Process(int(pid)) for pid in p.read_text().split()]  # itself and its launcher
+            tracked.extend(found[p.stem])
+        return found
+
+    try:
+        start()
+        first = wait_until(children)
+        sid = only_session(data).id
+        wait_until(lambda: (store.raw_dir(data, sid) / "share_url.txt").exists())
+        runner_process = psutil.Process(only_session(data).runner_pid)
+        tracked.append(runner_process)
+        seen_files = [p.name for p in (data / "pids").iterdir()]
+
+        runner_process.kill()  # only the runner
+        _, alive = psutil.wait_procs([p for procs in first.values() for p in procs], timeout=10)
+        assert not alive, [p.cmdline() for p in alive]
+
+        start()  # the same seminar again: the folder is continued, with one set of children
+        second = wait_until(lambda: children(seen_files))
+        assert only_session(data).id == sid
+        assert all(procs[0].is_running() for procs in second.values())
+        (data / "STOP").write_text("stop")
+        assert started[1].wait(timeout=60) == 0             # a normal end keeps its exit code
+        assert only_session(data).state == "done"
+    finally:
+        for p in tracked:  # only processes this test started
+            try:
+                p.kill()
+            except psutil.NoSuchProcess:
+                pass
+        for proc in started:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def test_no_job_object_is_a_warning_not_an_error(monkeypatch):
+    s = load("session")
+    said = []
+
+    def refuse(*a, **kw):
+        raise OSError("refused")
+
+    monkeypatch.setattr(s.ctypes, "WinDLL", refuse, raising=False)
+    assert s.end_children_with_this_process(say=said.append) is None
+    assert said and said[0].startswith("WARNING")
