@@ -239,8 +239,7 @@ class Recorder:
 
     def building(self, sid: str | None = None) -> bool:
         """Is this session's report (any report, without `sid`) being built by finish()?"""
-        with self._lock:
-            return sid in self._building if sid else bool(self._building)
+        return sid in self._building if sid else bool(self._building)  # no lock: start() holds it for seconds
 
     def active(self) -> Session | None:
         """The session being recorded or finished. OSError if a session cannot be read: it may be that one."""

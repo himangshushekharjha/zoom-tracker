@@ -285,7 +285,7 @@ def delete(root: Path, sid: str) -> None:
     else:
         if runner_alive(s) or (damaged and _changed_recently(folder.iterdir())):
             raise RuntimeError(f"session {sid} is, or may still be, running")
-    for path in (folder, reports):
+    for path in (reports, folder):  # the recording last: while it is there, a failed delete can be tried again
         if path.exists():
             shutil.rmtree(path)
 

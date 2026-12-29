@@ -458,15 +458,27 @@ def test_delete_refuses_what_may_still_be_recording(app):
     assert app.post("/api/session/delete", {"id": old.name}).status == 200
 
 
-def test_delete_says_when_a_file_is_open(app, monkeypatch):
+def test_delete_can_be_retried_after_closing_an_open_report(app):
     sid = finished(app)
+    with (store.report_dir(app.root, sid) / "report-2026-01-07-1500.xlsx").open("rb"):  # as Excel would
+        r = app.post("/api/session/delete", {"id": sid})
+        assert r.status == 409 and "open" in r.json["error"]
+    assert (store.raw_dir(app.root, sid) / "session.json").exists()
+    assert [x["id"] for x in app.get("/api/sessions").json["sessions"]] == [sid]
+    assert app.post("/api/session/delete", {"id": sid}).status == 200
+    assert not store.raw_dir(app.root, sid).exists() and not store.report_dir(app.root, sid).exists()
 
-    def refuse(*_):
-        raise PermissionError("in use")
 
-    monkeypatch.setattr(store.shutil, "rmtree", refuse)
-    r = app.post("/api/session/delete", {"id": sid})
-    assert r.status == 409 and "open" in r.json["error"]
+def test_the_list_answers_while_a_start_is_waiting(app):
+    finished(app)
+    answers = []
+    with app.recorder._lock:  # start() holds it until the runner shows up
+        thread = threading.Thread(target=lambda: answers.append(app.get("/api/sessions")), daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+        answered = list(answers)
+    thread.join(timeout=10)
+    assert answered and answered[0].status == 200
 
 
 # ---- the rest -----------------------------------------------------------------------------------------
