@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      # the tests run against the libraries the installer ships
+      - run: python -m pip install --require-hashes --only-binary :all: -r packaging/requirements.lock
       - run: python -m pip install -e ".[windows,dev]"
       - run: python -m pytest -q
 
@@ -41,9 +43,12 @@ jobs:
           $data = "$env:LOCALAPPDATA\ZoomTrackerData"
           $env:BROWSER = "C:/Windows/System32/cmd.exe /c rem %s"  # no browser window on the runner
 
+          function Get-SilentExitCode($exe) {
+              (Start-Process $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru).ExitCode
+          }
           function Invoke-Silently($exe) {
-              $run = Start-Process $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
-              if ($run.ExitCode -ne 0) { throw "$exe failed (exit $($run.ExitCode))" }
+              $code = Get-SilentExitCode $exe
+              if ($code -ne 0) { throw "$exe failed (exit $code)" }
           }
           function Start-Tracker {
               $app = Start-Process "$program\python\pythonw.exe" -ArgumentList "`"$program\tools\app.py`"" -PassThru
@@ -62,6 +67,21 @@ jobs:
           Invoke-Silently build\ZoomTrackerSetup.exe  # an update over the running, idle app
           if (-not $app.HasExited) { throw "the update left the old app running" }
           $app = Start-Tracker
+
+          # during a recording both must refuse. A made-up one, with this step's own process standing in for it
+          $session = "$data\raw\2026-01-07-1900-demo-seminar"
+          New-Item -ItemType Directory -Force $session | Out-Null
+          $created = ([DateTimeOffset](Get-Process -Id $PID).StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() / 1000
+          @{ seminar = "Demo Seminar"; utc_offset_min = 330; started = "2026-01-07T13:30:00+00:00"; state = "recording"
+             runner_pid = $PID; runner_created = $created } | ConvertTo-Json | Set-Content "$session\session.json"
+          if ((Get-SilentExitCode build\ZoomTrackerSetup.exe) -eq 0) { throw "an update went ahead during a recording" }
+          $null = Get-SilentExitCode "$program\unins000.exe"
+          Start-Sleep -Seconds 15  # the copy of the uninstaller that does the work may outlive the first process
+          if (-not (Test-Path "$program\tools\app.py")) { throw "uninstalled during a recording" }
+          if (-not (Test-Path "$program\python\python.exe")) { throw "uninstalled during a recording" }
+          if ($app.HasExited) { throw "a refusal closed the app" }
+          Remove-Item $session -Recurse
+
           Invoke-Silently "$program\unins000.exe"
           # the uninstaller carries on in a copy of itself after the first process ends
           foreach ($try in 1..60) { if (Test-Path $program) { Start-Sleep -Seconds 1 } }
@@ -71,7 +91,8 @@ jobs:
       - name: Checksum
         run: |
           $hash = (Get-FileHash build\ZoomTrackerSetup.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  ZoomTrackerSetup.exe" | Set-Content build\SHA256SUMS.txt -Encoding ascii
+          # a bare LF: with CRLF, sha256sum -c looks for a file whose name ends in CR
+          [IO.File]::WriteAllText("$PWD\build\SHA256SUMS.txt", "$hash  ZoomTrackerSetup.exe`n")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer

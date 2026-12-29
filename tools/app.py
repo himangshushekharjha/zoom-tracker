@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import webbrowser
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,7 +25,9 @@ MUTEX_NAME = "Local\\ZoomTracker"
 IDLE_LIMIT = 600.0  # s without a request, and nothing recording, before the app closes
 JOIN_FOR = 10.0     # s to wait for the running copy to answer
 _ALREADY_EXISTS = 183
-SETUP_RECORDING = 3   # --quit exit codes, also in packaging/installer.iss. Not 1: a crash exits 1
+# `--quit` and these exit codes must stay stable: a newer installer asks the older installed copy. They are also in
+# packaging/installer.iss. Not 1: a crash exits 1.
+SETUP_RECORDING = 3
 SETUP_NOT_CLOSED = 4
 
 
@@ -133,16 +136,22 @@ def _runs_from(folder: Path) -> bool:
 def close_for_setup(root: Path, *, mutex: str = MUTEX_NAME, program: Path | None = None,
                     wait: float = JOIN_FOR) -> int:
     """0 once nothing of an installed copy runs, so that it can be replaced or removed. Never stops a recording."""
-    import recording
+    import session
     import session_store as store
     root = Path(root).resolve()
-    try:
-        if recording.Recorder(root).active():  # the runner goes on without the app
+    try:  # the runner goes on without the app; any live one counts, such as one still sharing its link
+        if session.busy(session.readable_sessions(root), None, datetime.now(timezone.utc)):
             return SETUP_RECORDING
-    except OSError:  # it may be recording
+    except Exception:  # a damaged or locked file: it may be recording
         return SETUP_RECORDING
     deadline = time.monotonic() + wait
-    while not (handle := _claim(mutex)):
+    while True:
+        try:
+            handle = _claim(mutex)
+        except OSError:  # held by a copy that may not be opened from here: started as administrator
+            return SETUP_NOT_CLOSED
+        if handle:
+            break
         url = _running_page(root)
         if url and _quit(url) == 409:  # a recording just started, or a report is being built
             return SETUP_RECORDING

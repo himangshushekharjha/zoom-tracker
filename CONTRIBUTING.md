@@ -35,7 +35,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1                # bu
 - The build takes the program from the last commit (`git archive HEAD`), so commit first.
 - It downloads Python and the libraries and checks their SHA-256. The full build also needs
   [Inno Setup](https://jrsoftware.org/isinfo.php) 6.
-- Releases are built only by GitHub Actions: pushing a `v1.2.3` tag makes a draft release.
+- Releases are built only by GitHub Actions: pushing a `v1.2.3` tag, matching the version in `pyproject.toml`, makes a draft release.
 - To update Python, Inno Setup or a library, change `packaging/versions.json` or `packaging/requirements.lock`.
 - The payload test downloads too. Set `ZT_BUILD_DOWNLOADS` to a folder to keep the downloads between runs.
 

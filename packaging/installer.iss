@@ -23,12 +23,6 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 
-; an update must leave no module of the old version behind
-[InstallDelete]
-Type: filesandordirs; Name: "{app}\python"
-Type: filesandordirs; Name: "{app}\tools"
-Type: filesandordirs; Name: "{app}\src"
-
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -49,42 +43,74 @@ const
   SetupNotClosed = 4;
 
 // Closes an idle installed app. Returns '' when the program may be replaced or removed, else why not.
-function WhyNotNow: String;
+// Only exit code 0 goes ahead by itself. When it can't be told, the user decides; a silent run says no.
+function WhyNotNow(Silent: Boolean): String;
 var
   Code: Integer;
+  Ran: Boolean;
 begin
   Result := '';
-  if not FileExists(ExpandConstant('{app}\tools\app.py')) then
+  if not FileExists(ExpandConstant('{app}\python\python.exe')) or not FileExists(ExpandConstant('{app}\tools\app.py')) then
+    exit;  // nothing installed yet
+  Ran := Exec(ExpandConstant('{app}\python\python.exe'), ExpandConstant('"{app}\tools\app.py" --quit'),
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code);
+  if Ran and (Code = 0) then
     exit;
-  if not Exec(ExpandConstant('{app}\python\python.exe'), ExpandConstant('"{app}\tools\app.py" --quit'),
-      ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) then
-    exit;  // a broken copy must still be repairable
-  if Code = SetupRecording then
+  if Ran and (Code = SetupRecording) then
     Result := 'Zoom Tracker is recording or building a report. Press Stop in Zoom Tracker, wait for the report, then try again.'
-  else if Code = SetupNotClosed then
-    Result := 'Zoom Tracker is still running and could not be closed. Restart your PC, then try again.';
+  else if Ran and (Code = SetupNotClosed) then
+    Result := 'Zoom Tracker is still running and could not be closed. Restart your PC, then try again.'
+  else
+  begin
+    Result := 'Could not check whether Zoom Tracker is recording, so nothing was changed.';
+    if not Silent then
+      if SuppressibleMsgBox('Couldn''t check whether Zoom Tracker is recording. Continue anyway?', mbConfirmation,
+          MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
+        Result := '';
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Result := WhyNotNow;
+  Result := WhyNotNow(WizardSilent);
 end;
 
-function InitializeUninstall: Boolean;
+// An update must leave no module of the old version behind. [InstallDelete] would ignore a file it can't delete.
+procedure RemoveOld(const Folder: String);
 var
-  Why: String;
+  Path: String;
 begin
-  Why := WhyNotNow;
-  Result := Why = '';
-  if not Result then
-    SuppressibleMsgBox(Why, mbError, MB_OK, IDOK);
+  Path := ExpandConstant('{app}\') + Folder;
+  if DirExists(Path) then
+    if not DelTree(Path, True, True, True) then
+      RaiseException('The old version could not be removed from ' + Path + '. Restart your PC, then run this installer again.');
 end;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+  begin
+    RemoveOld('python');
+    RemoveOld('tools');
+    RemoveOld('src');
+  end;
+end;
+
+// usUninstall comes after "Are you sure", and before anything is removed: Abort leaves everything as it was.
 // Recordings go only on an explicit Yes; a silent uninstall never asks and keeps them.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Data: String;
+  Why, Data: String;
 begin
+  if CurUninstallStep = usUninstall then
+  begin
+    Why := WhyNotNow(UninstallSilent);
+    if Why <> '' then
+    begin
+      SuppressibleMsgBox(Why, mbError, MB_OK, IDOK);
+      Abort;
+    end;
+  end;
   if (CurUninstallStep <> usPostUninstall) or UninstallSilent then
     exit;
   Data := ExpandConstant('{localappdata}\ZoomTrackerData');

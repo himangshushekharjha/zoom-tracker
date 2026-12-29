@@ -21,6 +21,11 @@ $payload = Join-Path $Out "payload"
 $pins = Get-Content (Join-Path $PSScriptRoot "versions.json") -Raw | ConvertFrom-Json
 New-Item -ItemType Directory -Force -Path $Out, $Downloads | Out-Null
 
+$toml = Get-Content (Join-Path $repo "pyproject.toml") -Raw
+$project = [regex]::Match($toml, '(?m)^version = "([^"]+)"').Groups[1].Value
+if ($project -notmatch '^\d+\.\d+\.\d+$') { throw "Not a version like 1.2.3 in pyproject.toml: '$project'" }
+if ($Version -and $Version -ne $project) { throw "Version $Version was asked for, but pyproject.toml says $project" }
+
 function Assert-Ran($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" } }
 
 function Get-Pinned($pin) {
@@ -65,12 +70,6 @@ if (Test-Path $launchers) { Remove-Item $launchers -Recurse -Force }
 
 if ($PayloadOnly) { Write-Host "Payload: $payload"; return }
 
-if (-not $Version) {
-    $toml = Get-Content (Join-Path $repo "pyproject.toml") -Raw
-    $Version = [regex]::Match($toml, '(?m)^version = "([^"]+)"').Groups[1].Value
-}
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Not a version like 1.2.3: '$Version'" }
-
 if ($InstallInno) {
     $inno = Join-Path $Out "inno"
     $setup = Start-Process (Get-Pinned $pins.innosetup) -Wait -PassThru -ArgumentList `
@@ -82,6 +81,6 @@ if ($InstallInno) {
         Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $iscc) { throw "Inno Setup 6 is not installed. Use -PayloadOnly, or let GitHub build the installer." }
 }
-& $iscc "/DVersion=$Version" "/DPayload=$payload" "/O$Out" (Join-Path $PSScriptRoot "installer.iss")
+& $iscc "/DVersion=$project" "/DPayload=$payload" "/O$Out" (Join-Path $PSScriptRoot "installer.iss")
 Assert-Ran "Inno Setup"
 Write-Host "Installer: $(Join-Path $Out 'ZoomTrackerSetup.exe')"

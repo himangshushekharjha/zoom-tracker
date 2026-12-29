@@ -176,3 +176,35 @@ def test_setup_waits_for_processes_of_the_installed_python(tmp_path):
     finally:
         child.kill()
         child.wait()
+
+
+def recording_session(root, **changes):
+    """A session with this process standing in for its runner."""
+    s = store.create(root, "Demo Seminar", datetime.now().astimezone())
+    me = psutil.Process()
+    s.runner_pid, s.runner_created = me.pid, me.create_time()
+    for name, value in changes.items():
+        setattr(s, name, value)
+    store.save(root, s)
+    return s
+
+
+@pytest.mark.parametrize("state", ["done", "failed"])
+def test_setup_waits_for_a_runner_that_still_lives_after_its_recording(tmp_path, state):
+    recording_session(tmp_path, state=state, ended=datetime.now().astimezone().isoformat())  # e.g. sharing a link
+    assert quit_for_setup(tmp_path) == app.SETUP_RECORDING
+
+
+@pytest.mark.parametrize("also_recording", [False, True])
+def test_setup_takes_a_session_it_cannot_judge_as_recording(tmp_path, also_recording):
+    if also_recording:
+        recording_session(tmp_path)
+    recording_session(tmp_path, runner_pid=None, runner_created=None, launched=5)  # not a time: TypeError
+    assert quit_for_setup(tmp_path) == app.SETUP_RECORDING
+
+
+def test_setup_stops_when_the_running_copy_cannot_be_looked_for(tmp_path, monkeypatch):
+    def denied(name):
+        raise PermissionError(5, "Access is denied")  # the app was started as administrator
+    monkeypatch.setattr(app, "_claim", denied)
+    assert quit_for_setup(tmp_path) == app.SETUP_NOT_CLOSED

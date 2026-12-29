@@ -14,6 +14,17 @@ PACKAGING = REPO / "packaging"
 WORKFLOWS = REPO / ".github" / "workflows"
 
 
+def build(tmp_path, *options):
+    """build.ps1 into tmp_path/out."""
+    downloads = os.environ.get("ZT_BUILD_DOWNLOADS") or str(tmp_path / "downloads")
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PACKAGING / "build.ps1"), *options,
+         "-Out", str(tmp_path / "out"), "-Downloads", downloads, "-Python", sys.executable],
+        capture_output=True, text=True, errors="replace", timeout=600,
+        # inherited from PowerShell 7 (the shell of a GitHub step), it hides Windows PowerShell's own modules
+        env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"})
+
+
 def test_actions_are_pinned_to_commits():
     uses = [m for f in WORKFLOWS.glob("*.yml") for m in re.findall(r"uses:\s*(.+)", f.read_text(encoding="utf-8"))]
     assert uses
@@ -59,12 +70,8 @@ def test_only_release_job_can_write():
 @pytest.mark.skipif(sys.platform != "win32" or not shutil.which("git"), reason="the build is for Windows")
 def test_payload_has_no_data_or_docs(tmp_path):
     """Downloads Python and the wheels, unless ZT_BUILD_DOWNLOADS already holds them."""
-    downloads = os.environ.get("ZT_BUILD_DOWNLOADS") or str(tmp_path / "downloads")
     out = tmp_path / "out"
-    built = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PACKAGING / "build.ps1"),
-         "-PayloadOnly", "-Out", str(out), "-Downloads", downloads, "-Python", sys.executable],
-        capture_output=True, text=True, errors="replace", timeout=600)
+    built = build(tmp_path, "-PayloadOnly")
     assert built.returncode == 0, built.stdout + built.stderr
     payload = out / "payload"
     assert sorted(p.name for p in payload.iterdir()) == [
@@ -81,3 +88,10 @@ def test_payload_has_no_data_or_docs(tmp_path):
                          cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert ran.returncode == 0, ran.stderr
     assert Path(ran.stdout.strip()) == payload / "tools" / "app.py"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the build is for Windows")
+def test_build_refuses_a_version_the_project_does_not_have(tmp_path):
+    built = build(tmp_path, "-PayloadOnly", "-Version", "9.9.9")
+    assert built.returncode != 0 and "pyproject.toml" in built.stdout + built.stderr
+    assert not (tmp_path / "out" / "payload").exists()
