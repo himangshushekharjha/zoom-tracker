@@ -109,7 +109,10 @@ def test_arrange_order_and_joined_first(tmp_path):
 def stat(present=0, speak=0, hands=0, pct=0):
     start = datetime(2026, 11, 4, 14, 15, tzinfo=timezone.utc)
     iv = [(start, start + timedelta(seconds=present))] if present else []  # two devices here are side by side
-    return {"present": present, "speak": speak, "hand_n": hands, "pct": pct, "pres_iv": iv}
+    raised = [[start + timedelta(minutes=present + i), start + timedelta(minutes=present + i, seconds=30)]
+              for i in range(hands)]
+    return {"present": present, "speak": speak, "hand_n": hands, "pct": pct, "pres_iv": iv, "hand_spans": raised,
+            "hand_ans": [True] * hands}
 
 
 def model(tmp_path):

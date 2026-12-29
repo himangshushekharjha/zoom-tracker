@@ -26,6 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 MAX_PANEL_SLOT = 120.0  # s: a panel read covers until the next read, at most this long
 MAX_TILE_SLOT = 10.0    # s: a tile read covers until the next read, at most this long
 BRIDGE_S = 180.0        # s: camera/presence ranges separated by less than this are joined
+HAND_GAP_S = 10.0       # s: a raised hand missing from one read for this long is still the same raise
+ANSWER_S = 120.0        # s: a hand is answered if its owner speaks by then; unanswered once up this long
 
 
 from rawnames import ROLE_RE, STATUS_RE, host_row, meeting_rows, parse_rooms, person  # noqa: E402,F401
@@ -368,24 +370,35 @@ def merge_stats(parts: list) -> dict:
     for key, reads in (("present", "pres_iv"), ("camera", "cam_iv"), ("unmuted", "mic_iv")):
         out[key] = _seconds(every(reads))
     out["pct"] = 100 * out["camera"] / out["present"] if out["present"] else 0  # none if seen only in video tiles
-    for key in ("speak", "hand_n", "hand_t"):  # one speaker per read, so talk time never counts twice
-        out[key] = sum(p.get(key, 0) for p in parts)
+    out["speak"] = sum(p.get("speak", 0) for p in parts)  # one speaker per read, so talk time never counts twice
     out["speak_spans"] = sorted(every("speak_spans"))
     out["turns"] = len(out["speak_spans"])
-    hands = sorted((span, answered) for p in parts
-                   for span, answered in zip(p.get("hand_spans", ()), p.get("hand_ans", ())))
-    out["hand_spans"], out["hand_ans"] = [h[0] for h in hands], [h[1] for h in hands]
+    hands = []  # [start, end, answered]: the same hand seen on two devices is one raise
+    for (a, b), answered in sorted((span, answered) for p in parts
+                                   for span, answered in zip(p.get("hand_spans", ()), p.get("hand_ans", ()))):
+        if hands and (a - hands[-1][1]).total_seconds() <= HAND_GAP_S:
+            hands[-1][1:] = max(hands[-1][1], b), hands[-1][2] or answered
+        else:
+            hands.append([a, b, answered])
+    out["hand_spans"], out["hand_ans"] = [[a, b] for a, b, _ in hands], [h[2] for h in hands]
+    out["hand_n"], out["hand_t"] = len(hands), sum((b - a).total_seconds() for a, b, _ in hands)
     react = defaultdict(int)
     for p in parts:
         for name, n in p.get("react", {}).items():
             react[name] += n
     out["react"] = dict(react)
     out["devices"] = max(p.get("devices", 1) for p in parts)
-    out["tags"] = sorted({t for p in parts for t in p.get("tags", ())})
+    tags = {t for p in parts for t in p.get("tags", ())} - {"unans"}
+    out["tags"] = sorted(tags | ({"unans"} if left_waiting(out) else set()))
     for key, pick in (("first", min), ("last", max)):
         out[key] = pick((p[key] for p in parts if p.get(key)), default=None)
     out["eng"] = engagement(out["speak"], out.get("pct", 0))
     return out
+
+
+def left_waiting(s) -> bool:
+    return any(not answered and (b - a).total_seconds() > ANSWER_S
+               for (a, b), answered in zip(s["hand_spans"], s["hand_ans"]))
 
 
 def engagement(speak, pct) -> str:
@@ -1655,7 +1668,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     for r, dur in slots(tiles, MAX_TILE_SLOT):
         scan(r["tiles"], r["_ts"], r["_ts"] + timedelta(seconds=dur))
 
-    def merge(ivs, gap=10.0):
+    def merge(ivs, gap=HAND_GAP_S):
         out = []
         for a, b in sorted(ivs):
             if out and (a - out[-1][1]).total_seconds() <= gap:
@@ -1668,7 +1681,6 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         stats[name]["hand_spans"] = merge(ivs)
     for (name, kind), ivs in react_iv.items():
         stats[name]["react"][kind] = len(merge(ivs))
-    ANSWER_S = 120.0
     for s in stats.values():
         s["hand_n"] = len(s["hand_spans"])
         s["hand_t"] = sum((b - a).total_seconds() for a, b in s["hand_spans"])
@@ -1840,27 +1852,31 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                        for _, rm in later)  # "left Zoom" only if the rooms were (nearly) all expanded
         return "left Zoom" if complete else EV_TXT["leave"][1]
 
-    def chat_html(name):
-        g = chats.get(chat_key(name))
-        if not g:
+    def chat_html(names):
+        msgs = [(when, m) for k in dict.fromkeys(map(chat_key, names)) if k in chats
+                for m, when in zip(chats[k]["msgs"], chats[k]["when"])]
+        if not msgs:
             return "<span class=none>no chat</span>"
         return "".join(f"<div class=gm><span>{esc(tm)}</span><div class=gt>{esc(tx)}</div></div>"
-                       for tm, tx in g["msgs"])
+                       for _, (tm, tx) in sorted(msgs, key=lambda m: m[0] or datetime.max.replace(tzinfo=tz)))
 
-    def ev_chips(name):
-        evs = ev_by_name.get(name)
+    def ev_chips(names):
+        evs = sorted((e for n in names for e in ev_by_name.get(n, ())), key=lambda e: e[0])
         if not evs:
             return "<span class=none>none</span>"
         return "".join(f"<span class=chip>{EV_TXT[k][0]} "
                        f"{(leave_label(name, t) if k == 'leave' else EV_TXT[k][1]).split(' (')[0]} "
-                       f"<em>{fmt_t(t)}</em></span>" for t, k, _ in evs)
+                       f"<em>{fmt_t(t)}</em></span>" for t, k, name in evs)
 
-    def room_chips(name):
-        rs = room_spans.get(chat_key(name))
+    def room_chips(names):
+        rs = defaultdict(list)
+        for k in dict.fromkeys(map(chat_key, names)):
+            for room, spans in room_spans.get(k, {}).items():
+                rs[room] += spans
         if not rs:
             return "<span class=none>none seen</span>"
         return "".join(f"<span class=chip>{esc(room_label(room))} <em>{fmt_t(a)}–{fmt_t(b)}</em></span>"
-                       for room, spans in sorted(rs.items()) for a, b in spans)
+                       for room, spans in sorted(rs.items()) for a, b in _union_spans(spans, bridge=90))
 
     def hand_chips(s):
         if not s["hand_spans"]:
@@ -1874,7 +1890,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
             return "<span class=none>none</span>"
         return esc(", ".join(f"{k} ×{v}" for k, v in sorted(s["react"].items(), key=lambda kv: (-kv[1], kv[0]))))
 
-    def details(name, s):
+    def details(name, s, names):
         cam_pct = 100 * s["camera"] / s["present"] if s["present"] else 0
         return (
             f"<div class=det><div class=dh><b>{html.escape(name)}</b> · first seen {fmt_t(s['first'])} · "
@@ -1889,9 +1905,9 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
             f"{100 * s['speak'] / total_speak:.0f}% of talk</small></dt><dd>{chips(s['speak_spans'], seconds=True)}</dd>"
             f"<dt>Hand raised <small>{s['hand_n']} raises · {dur_txt(s['hand_t'])}</small></dt><dd>{hand_chips(s)}</dd>"
             f"<dt>Reactions</dt><dd>{react_txt(s)}</dd>"
-            f"<dt>Chat</dt><dd>{chat_html(name)}</dd>"
-            f"<dt>Joins &amp; leaves</dt><dd>{ev_chips(name)}</dd>"
-            f"<dt>Breakout room</dt><dd>{room_chips(name)}</dd>"
+            f"<dt>Chat</dt><dd>{chat_html(names)}</dd>"
+            f"<dt>Joins &amp; leaves</dt><dd>{ev_chips(names)}</dd>"
+            f"<dt>Breakout room</dt><dd>{room_chips(names)}</dd>"
             f"</dl></div>")
 
     # ---- per-person classification -------------------------------------------------
@@ -1916,7 +1932,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
             tags.append("early")
         if s["hand_n"]:
             tags.append("raised")
-        if any(not ans and (b - a).total_seconds() > ANSWER_S for (a, b), ans in zip(s["hand_spans"], s["hand_ans"])):
+        if left_waiting(s):
             tags.append("unans")
         if name in dup_names:
             tags.append("dup")
@@ -2166,7 +2182,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     jl = join_leave(people, late_base, breakout, in_now, final, last_seen, last_full_ts, group_text, fmt_t)
 
     rows = table_rows(people, gm, jl, in_now, final, {k: w for k, (_, w) in waits.items()}, cam_now_p,
-                      lambda q: details(q["primary"], q["stats"]), fmt_t, found)
+                      lambda q: details(q["primary"], q["stats"], q["zoom"]), fmt_t, found)
     ev_li = "".join(
         f"<li><span class=tm>{fmt_t(t)}</span><b>{esc(n)}</b><span>"
         f"{esc(leave_label(n, t)) if k == 'leave' else EV_TXT[k][1]}</span></li>" for t, k, n in events)
@@ -2357,8 +2373,14 @@ def saved_choices(data: Path, seminar: str) -> dict:
 def run_final(raw_dir: Path, since: datetime, out_dir: Path, email: bool, config: str,
               to: str | None = None, no_email: bool = False, roster=None, *, seminar: str, tz: timezone = IST) -> int:
     export: dict = {}
-    page = build(raw_dir, since, final=True, export=export, roster=roster, seminar=seminar, tz=tz,
-                 choices=saved_choices(raw_dir.parent.parent, seminar))
+    unread = False
+    try:
+        choices = saved_choices(raw_dir.parent.parent, seminar)
+    except OSError as e:  # a report without them beats no report; the page then offers Rebuild
+        print(f"warning: the saved choices can't be read ({e}); built without them and not emailed by itself",
+              file=sys.stderr)
+        choices, unread = attendance.no_choices(), True
+    page = build(raw_dir, since, final=True, export=export, roster=roster, seminar=seminar, tz=tz, choices=choices)
     out_dir.mkdir(parents=True, exist_ok=True)
     now = _now().astimezone(tz)
     report = out_dir / "report.html"
@@ -2373,7 +2395,7 @@ def run_final(raw_dir: Path, since: datetime, out_dir: Path, email: bool, config
     write_csv(out_dir / "events.csv", ["time", "name", "event"], export["events"])
     write_live(out_dir, export, tz)
     print(report)
-    if not should_send(email, no_email, config):
+    if not should_send(email, no_email, config) or (unread and not email):
         return 0
     from zt.config import ConfigError
     from zt.emailer import EmailError, send_report

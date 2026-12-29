@@ -121,3 +121,26 @@ def test_a_symbol_helper_like_someone_on_the_list_has_a_note(tmp_path):
     save_list(tmp_path, "Asha Demo")
     a = now(tmp_path, people("# Asha Dmo", zoom_kind="assistant"))
     assert a.attended == [] and a.helpers[0]["note"].startswith("Asha Dmo joined, but isn't on the class list.")
+
+
+@pytest.mark.parametrize("action", ["count", "skip"])
+def test_a_choice_about_a_helper_does_not_take_in_a_guest_of_that_name(tmp_path, action):
+    save_list(tmp_path, "Asha Rao")
+    zoom = people("# Cora Demo", zoom_kind="assistant") + people("Cora Demo / Asha Rao")
+    choose(tmp_path, SEMINAR, "# Cora Demo", action)
+
+    def helper(a):
+        return a.attended if action == "count" else a.skipped
+
+    a = now(tmp_path, zoom)
+    assert helper(a) == ["Cora Demo"] and [u["name"] for u in a.unknown] == ["Cora Demo / Asha Rao"]
+    choose(tmp_path, SEMINAR, "Cora Demo / Asha Rao", "guest")  # a different person: the helper's choice stays
+    a = now(tmp_path, zoom)
+    assert helper(a) == ["Cora Demo"] and a.guests == ["Cora Demo / Asha Rao"]
+
+
+def test_a_helper_and_a_guest_of_one_name_both_counted_are_two_people(tmp_path):
+    zoom = people("# Cora Demo", zoom_kind="assistant") + people("Cora Demo / Asha Rao")
+    choose(tmp_path, SEMINAR, "# Cora Demo", "count")
+    choose(tmp_path, SEMINAR, "Cora Demo / Asha Rao", "count")
+    assert len(now(tmp_path, zoom).attended) == 2

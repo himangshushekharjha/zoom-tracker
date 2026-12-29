@@ -5,6 +5,7 @@ import csv
 import html
 import io
 import json
+import os
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -216,3 +217,72 @@ def test_breakout_rooms_do_not_change_the_class_list_total(app):
     n = page_numbers((out / "report.html").read_text(encoding="utf-8"))
     got = attendance(app)
     assert (n["att"], n["nj"], n["guest"], n["team"]) == tuple(len(got[k]) for k in ("attended", "not_joined", "guests", "team"))
+
+
+def test_a_locked_choices_file_still_gives_a_report_but_no_email(app, monkeypatch, tmp_path, capsys):
+    session(app.root)
+    choose(app.root, SEMINAR, "Asha", "person", "Asharani Demo")
+    choose(app.root, SEMINAR, "Sam Staff", "skip")
+    sent = []
+    import zt.emailer
+    monkeypatch.setattr(zt.emailer, "send_report", lambda *a, **k: sent.append(a))
+    config = tmp_path / "config.toml"
+    config.write_text('[email]\nto = ["a@example.com"]\nauto = true\n', encoding="utf-8")
+    real = ld.attendance.Path.read_text
+
+    def locked(path, *a, **k):
+        if path.name.endswith(".choices.json"):
+            raise PermissionError("in use")
+        return real(path, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(ld.attendance.Path, "read_text", locked)
+        m.setattr(store.time, "sleep", lambda _: None)
+        assert ld.main(["--raw", str(app.root / "raw"), "--session", SID, "--final", "--config", str(config),
+                        "--stop-file", str(app.root / "STOP")]) == 0
+    assert "can't be read" in capsys.readouterr().err and sent == []
+    assert (store.report_dir(app.root, SID) / "report.html").is_file()
+    assert attendance(app)["outdated"] is True  # once the file can be read again
+
+
+def test_one_person_on_two_devices_raises_one_hand(app):
+    session(app.root, names=["Asha Demo"])
+    raw = store.raw_dir(app.root, SID)
+    (raw / "panel.jsonl").write_text("".join(json.dumps(
+        {"ts": (START + timedelta(seconds=i * 60)).isoformat(), "status": "ok", "expected": 2,
+         "items": [f"{n}, Video off, Audio muted, Hand raised" for n in ("Asha Demo", "Asha phone")]}) + "\n"
+        for i in range(5)), encoding="utf-8")
+    choose(app.root, SEMINAR, "Asha phone", "person", "Asha Demo")
+    (row,) = read_csv(build(app.root) / "people.csv")
+    assert (row["present_min"], row["raises"], row["hand_up_min"]) == ("5.0", "1", "5.0")
+
+
+def test_the_details_cover_every_name_a_person_used(app):
+    session(app.root, names=["Asha Demo"])
+    others = [f"Guest {c} / Host" for c in "ABCDEFGH"]
+    panel(app.root, SID, [(i * 60, ["Asha Demo" if i < 6 else "AD phone"] + others) for i in range(8)])
+    raw = store.raw_dir(app.root, SID)
+    (raw / "chat.jsonl").write_text(json.dumps({"ts": (START + timedelta(minutes=7)).isoformat(), "sender": "AD phone",
+                                                "time": "15:07", "text": "from the phone"}) + "\n", encoding="utf-8")
+    (raw / "rooms.jsonl").write_text(json.dumps(
+        {"ts": (START + timedelta(minutes=7)).isoformat(), "status": "ok",
+         "rooms": [{"room": "Group 7", "count": 1, "members": [{"name": "AD phone", "joined": True}]}]}) + "\n",
+        encoding="utf-8")
+    choose(app.root, SEMINAR, "AD phone", "person", "Asha Demo")
+    page = (build(app.root) / "report.html").read_text(encoding="utf-8")
+    detail = page[page.index("<b>Asha Demo</b> · first seen"):]
+    detail = detail[:detail.index("</dl>")]
+    assert "from the phone" in detail and "Group 7" in detail.split("Breakout room")[1]
+    assert "joined" in detail.split("Joins &amp; leaves")[1]  # the phone's
+
+
+def test_copy_to_email_goes_by_the_date_in_the_name_not_by_the_file_time(app):
+    session(app.root)
+    out = store.report_dir(app.root, SID)
+    out.mkdir(parents=True)
+    names = ["report-2026-01-07-1500-email.html", "report-2026-01-07-2100-email.html", "report-2026-01-07-final-email.html"]
+    for newest, expect in ((1, names[1]), (2, names[2])):
+        for i, name in enumerate(names[:newest + 1]):
+            (out / name).write_text(name, encoding="utf-8")
+            os.utime(out / name, (2_000_000_000 - i * 100,) * 2)  # the older the name, the later it was touched
+        assert app.get(f"/report/{SID}/email").body.decode() == expect

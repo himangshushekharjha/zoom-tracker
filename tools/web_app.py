@@ -213,7 +213,8 @@ def _report_file(root: Path, sid: str, kind: str) -> Path | None:
     for p in reports.glob("report-*-email.html" if email else f"report-*.{kind}"):
         if email or not p.name.endswith("-email.html"):
             try:
-                found.append((p.stat().st_mtime, p.name, p))
+                # the email copy goes by the date in its name ("-final" sorts after a time): files get touched
+                found.append((0 if email else p.stat().st_mtime, p.name, p))
             except FileNotFoundError:  # deleted since it was listed
                 pass
     return max(found)[2] if found else None

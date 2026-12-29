@@ -54,6 +54,12 @@ def _key(name: str) -> str:
     return " ".join(_LEADING.sub("", part).split()).casefold() or name.casefold()
 
 
+def _choice_key(name: str) -> tuple:
+    """What "Don't count" and "Count as participant" hold for: a guest name is never taken in by a choice made for a
+    name that isn't one."""
+    return rostermod.is_guest_name(name), _key(name)
+
+
 def _zoom_kind(p: dict) -> str | None:
     """The role Zoom itself shows. A live.json without "zoom_kind" has only "kind", which may have come from a
     class-list match that no longer holds: believe it only if the name starts with a symbol."""
@@ -144,8 +150,8 @@ def summarise(zoom_people: list[dict], roster: rostermod.Roster | None, choices:
     listed = roster.people if roster else {}
     matches = rostermod.match_detail(roster, [p["name"] for p in people]) if roster else {}
     skip = set(choices["skip"])
-    skip_keys = {_key(s) for s in skip}
-    count_keys = {_key(n) for n in choices.get("count", ())}
+    skip_keys = {_choice_key(s) for s in skip}
+    count_keys = {_choice_key(n) for n in choices.get("count", ())}
     under, label = _guests(choices)
 
     attended, skipped, guests, team, helpers, unknown, who = {}, set(), {}, set(), {}, [], {}
@@ -154,19 +160,20 @@ def summarise(zoom_people: list[dict], roster: rostermod.Roster | None, choices:
         chosen = choices["person"].get(name)
         key = _key(name)
         match = chosen if chosen in listed else matches.get(name, (None,))[0]
-        if name in skip or (match in skip if match else key in skip_keys):
+        if name in skip or (match in skip if match else _choice_key(name) in skip_keys):
             skipped.add(match or _shown(name))
             who[name] = ("skipped", match or _shown(name))
         elif match:
             attended[match] = match
             who[name] = ("attended", match)
+        elif _choice_key(name) in count_keys:  # before the guests: a helper may share a guest's name
+            ident = f"{key} /" if rostermod.is_guest_name(name) else key  # not the helper's of the same name
+            attended[ident] = _shown(name)
+            who[name] = ("attended", ident)
         elif key in under:
             root = _root(under, key)
             guests.setdefault(root, {})[key] = name
             who[name] = ("guest", root)
-        elif key in count_keys:
-            attended[key] = _shown(name)
-            who[name] = ("attended", key)
         elif _zoom_kind(p) in _TEAM:
             team.add(_shown(name))
             who[name] = ("team", _shown(name))
@@ -225,10 +232,12 @@ def applied(choices: dict, zoom_people: list, roster) -> list:
     """The saved choices that bear on this session, to be shown and undone: {"name", "label"}."""
     names = {p["name"] for p in _joined(zoom_people)}
     keys = {_key(n) for n in names}
+    counted_keys = {_choice_key(n) for n in names}
     listed = roster.people if roster else {}
-    found = [(n, f"Not counted: {n}") for n in choices["skip"] if n in listed or _key(n) in keys]
+    found = [(n, f"Not counted: {n}") for n in choices["skip"] if n in listed or _choice_key(n) in counted_keys]
     found += [(n, f"{n} is {p}") for n, p in choices["person"].items() if n in names]
-    found += [(n, f"Counted as participant: {_shown(n)}") for n in choices.get("count", ()) if _key(n) in keys]
+    found += [(n, f"Counted as participant: {_shown(n)}") for n in choices.get("count", ())
+              if _choice_key(n) in counted_keys]
     under, _ = _guests(choices)
     for n, target in choices["guest"].items():
         key = _key(n)
@@ -293,7 +302,7 @@ def _forget(root: Path, seminar: str, choices: dict, name: str) -> None:
     """Drop what was decided about `name`, and the alias that decision added."""
     if name in choices["skip"]:
         choices["skip"].remove(name)
-    choices["count"] = [n for n in choices["count"] if _key(n) != _key(name)]
+    choices["count"] = [n for n in choices["count"] if _choice_key(n) != _choice_key(name)]
     choices["person"].pop(name, None)
     person = choices["aliased"].pop(name, None)
     if person and _on_list(root, seminar, person):  # else there is nothing left to take out
