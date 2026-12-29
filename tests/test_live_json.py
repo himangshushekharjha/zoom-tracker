@@ -71,7 +71,7 @@ def test_live_json_lists_people_and_reloads_class_list(data, monkeypatch, capsys
     before = datetime.now(timezone.utc) - timedelta(seconds=1)
     first, second = two_refreshes(data, monkeypatch, lambda: roster.write_text(
         HEAD + "1,Ann,Ann,communicator,,yes\n", encoding="utf-8"))
-    assert set(first) == {"updated", "here_now", "zoom_people", "listed"}
+    assert set(first) == {"updated", "here_now", "zoom_people", "listed", "built"}
     assert first["listed"] == {"joined": 1, "total": 1}
     assert datetime.fromisoformat(first["updated"]) >= before
     assert first["here_now"] == 2

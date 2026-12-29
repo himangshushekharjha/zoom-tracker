@@ -62,7 +62,7 @@ def test_final_writes_report_and_csvs(raw):
     people = read_csv(out / "people.csv")
     assert people[0] == ["name", "devices", "first_seen", "last_seen", "present_min", "camera_min", "camera_pct",
                          "unmuted_min", "talk_min", "turns", "talk_share_pct", "raises", "hand_up_min",
-                         "reactions", "chat_messages", "rooms"]
+                         "reactions", "chat_messages", "rooms", "counted_as", "zoom_names"]
     rows = {r[0]: r for r in people[1:]}
     assert set(rows) == {"Alice", "Bob", "Carol"}  # '# Bob' merged, role suffix dropped
     assert rows["Alice"][11] == "0" and rows["Carol"][11] == "1"

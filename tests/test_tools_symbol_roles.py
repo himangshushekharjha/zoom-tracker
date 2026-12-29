@@ -74,4 +74,4 @@ def test_no_roster_final_build_uses_inferred_roles(tmp_path):
     assert "Leader: Asha" in team and "Staff: Staffer" in team
     assert "Assisting group: Ravi, Ravi2, Ravi3" in team
     nums = {k: int(n) for k, n in re.findall(r"<button type=button class='nb[^']*' data-f='(\w+)'><b>(\d+)</b>", page)}
-    assert nums["att"] == 15  # everyone who joined; the symbol people are the team, not participants
+    assert (nums["att"], nums["team"], nums["zoom"]) == (10, 5, 15)  # the symbol people are hosts and helpers

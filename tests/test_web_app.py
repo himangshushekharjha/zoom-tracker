@@ -262,14 +262,14 @@ def test_report_routes_serve_the_newest_files(app):
     assert app.get(f"/report/{sid}/html").body == b"<p>older</p>"  # never the email copy
     listed = app.get("/api/sessions").json["sessions"]
     assert listed == [{"id": sid, "seminar": "Demo Seminar", "date": "2026-01-07", "time": "15:00",
-                       "state": "done", "files": {"html": True, "xlsx": True, "live": True}}]
+                       "state": "done", "files": {"html": True, "xlsx": True, "live": True, "email": True}}]
 
 
 def test_report_paths_cannot_escape(app):
     sid = finished(app)
     (app.root / "secret.html").write_text("secret", encoding="utf-8")
     for path in ("/report/../secret/html", "/report/%2e%2e/html", f"/report/{sid}/../../secret.html",
-                 "/report/..%5csecret/html", "/report/..\\secret/html", f"/report/{sid}/email",
+                 "/report/..%5csecret/html", "/report/..\\secret/html", f"/report/{sid}/pdf",
                  f"/report/{sid}%2f/html", f"/report/{sid}", "/report/", "/reports", "/raw/", "/report/2026-01-07/html",
                  f"/report/{sid}/html/", "/report/2026-01-07-" + "a" * 300 + "/html", "/%2e%2e/secret.html"):
         r = app.get(path)

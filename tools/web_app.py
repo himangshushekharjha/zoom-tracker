@@ -49,7 +49,7 @@ REPORT_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _SID = r"\d{4}-\d{2}-\d{2}[a-z0-9-]{0,100}"
 _CLOCK_RE = re.compile(r"([01]?\d|2[0-3]):[0-5]\d", re.ASCII)
-_REPORT_RE = re.compile(rf"/report/({_SID})/(html|xlsx|live)", re.ASCII)
+_REPORT_RE = re.compile(rf"/report/({_SID})/(html|xlsx|live|email)", re.ASCII)
 NOT_LET_IN = "Open Zoom Tracker from its icon."
 WENT_WRONG = "Something went wrong. Details are in the log."
 TRY_AGAIN = "Zoom Tracker is busy saving. Trying again."
@@ -194,7 +194,7 @@ def get_sessions(app, query, body):
         state = "finishing" if app.recorder.building(s.id) else "interrupted" if s.id in interrupted else s.state
         if state == "failed" and _failed_start(app.root, s):
             continue
-        files = {kind: _report_file(app.root, s.id, kind) is not None for kind in ("html", "xlsx", "live")}
+        files = {kind: _report_file(app.root, s.id, kind) is not None for kind in ("html", "xlsx", "live", "email")}
         found.append({**_summary(s, state), "files": files})
     return {"sessions": found}
 
@@ -209,8 +209,9 @@ def _report_file(root: Path, sid: str, kind: str) -> Path | None:
         if latest.is_file():
             return latest
     found = []
-    for p in reports.glob(f"report-*.{kind}"):
-        if not p.name.endswith("-email.html"):
+    email = kind == "email"
+    for p in reports.glob("report-*-email.html" if email else f"report-*.{kind}"):
+        if email or not p.name.endswith("-email.html"):
             try:
                 found.append((p.stat().st_mtime, p.name, p))
             except FileNotFoundError:  # deleted since it was listed
@@ -280,11 +281,17 @@ def get_attendance(app, query, body):
         key = (str(path), s.seminar, *map(_stamp, files))
     except OSError:
         raise Refused(503, TRY_AGAIN, retry=True) from None
+    def answered(answer):
+        # the finished report was built with other numbers than these: offer to build it again
+        stale = answer["outdated"] and state == "done" and _report_file(app.root, s.id, "html") is not None
+        return {**answer, "state": state, "outdated": stale}
+
     kept = app.attendance.get(s.id)  # the page asks every few seconds, and a big seminar takes a while
     if kept and kept[0] == key:
-        return {**kept[1], "state": state}
+        return answered(kept[1])
     try:
-        zoom = json.loads(store._retry(lambda: path.read_text(encoding="utf-8")))["zoom_people"]
+        live = json.loads(store._retry(lambda: path.read_text(encoding="utf-8")))
+        zoom = live["zoom_people"]
         if not isinstance(zoom, list):
             raise ValueError("not a list")
     except (FileNotFoundError, ValueError, KeyError, TypeError):
@@ -292,7 +299,7 @@ def get_attendance(app, query, body):
     except OSError:
         raise Refused(503, TRY_AGAIN, retry=True) from None
     warning = ""
-    roster, choices = None, {"guest": {}, "person": {}, "skip": []}
+    roster, choices = None, attendance.no_choices()
     try:
         if s.seminar.strip():  # an old unnamed recording has no class list and no choices
             roster = rostermod.load_roster(app.root / "rosters" / f"{store.seminar_slug(s.seminar)}.csv")
@@ -303,12 +310,14 @@ def get_attendance(app, query, body):
         raise Refused(503, TRY_AGAIN, retry=True) from None
     found = attendance.summarise(zoom, roster, choices)
     local = datetime.fromisoformat(s.started).astimezone(zone(s.utc_offset_min))
-    answer = {"available": True, **asdict(found), "warning": warning,
+    shown = asdict(found)
+    del shown["who"]  # the report's own business
+    answer = {"available": True, **shown, "warning": warning, "outdated": live.get("built") != attendance.counted(found),
             "roster": sorted(roster.people, key=str.casefold) if roster else [],
             "choices": attendance.applied(choices, zoom, roster),
             "text": attendance.whatsapp_text(found, s.seminar or "Seminar", f"{local.day} {local:%b %Y}")}
     app.attendance[s.id] = key, answer
-    return {**answer, "state": state}
+    return answered(answer)
 
 
 def post_choice(app, query, body):
@@ -549,7 +558,8 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "xlsx":  # the id is checked by the route, so nothing typed reaches the header
             return self._file(path, XLSX_TYPE, {"Content-Disposition": f'attachment; filename="{sid}.xlsx"'})
         self.csp = REPORT_CSP
-        self._file(path, "text/html")
+        download = {"Content-Disposition": f'attachment; filename="{sid}-email.html"'} if kind == "email" else None
+        self._file(path, "text/html", download)
 
     def _file(self, path: Path, kind: str, headers: dict | None = None) -> None:
         try:

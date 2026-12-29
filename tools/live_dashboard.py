@@ -29,6 +29,7 @@ BRIDGE_S = 180.0        # s: camera/presence ranges separated by less than this 
 
 
 from rawnames import ROLE_RE, STATUS_RE, host_row, meeting_rows, parse_rooms, person  # noqa: E402,F401
+import attendance  # noqa: E402
 import roster as rostermod  # noqa: E402
 import session_store as store  # noqa: E402
 import xlsx  # noqa: E402
@@ -323,36 +324,99 @@ PEOPLE_COLS = [
     ("Reactions", "Reactions seen, with counts."),
     ("Chat messages", "Messages written in chat."),
     ("Rooms", "Breakout rooms the person was seen in."),
+    ("Counted as", "Attended / Guest / Host or helper / Not counted / Not sorted."),
+    ("Zoom names", "The names this person had in Zoom."),
 ]
 
 
-def group_model(roster, order, chats, chat_key_) -> dict:
+def zoom_list(order, roles=None, hosts=frozenset()) -> list:
+    """The session's Zoom names as attendance.summarise takes them, and as live.json keeps them."""
+    return [{"name": z, "joined": s["present"] > 0 or s["speak"] > 0,
+             # what Zoom itself shows: the symbol, or its host mark
+             "zoom_kind": symbol_kind(z, s.get("sym", ""), roles=roles, host=ident_key(z) in hosts),
+             "marked": ident_key(z) in hosts,
+             "last": s["last"].isoformat() if s.get("last") else None} for z, s in order]
+
+
+def _records(order, found) -> list:
+    """[(bucket, name shown, [zoom names])], one per person as attendance.summarise tells them apart. Names that
+    never joined have no bucket."""
+    out = {}
+    for z, _ in order:
+        bucket, ident, label = found.who.get(z, ("", z, z))
+        out.setdefault((bucket, ident), (bucket, label, []))[2].append(z)
+    return list(out.values())
+
+
+def _seconds(intervals) -> float:
+    return sum((b - a).total_seconds() for a, b in _union_spans(intervals, bridge=0))
+
+
+def merge_stats(parts: list) -> dict:
+    """The figures of one person seen under several Zoom names or devices: their times are joined, so that one name
+    after the other adds up and two at once count once."""
+    if len(parts) == 1:
+        return parts[0]
+
+    def every(key):
+        return [x for p in parts for x in p.get(key, ())]
+
+    out = dict(parts[0])
+    for key, bridge in (("pres_spans", BRIDGE_S), ("cam_spans", BRIDGE_S), ("mic_spans", 5)):
+        out[key] = _union_spans(every(key), bridge)
+    timed = every("pres_iv")  # the reads themselves: the spans above bridge holes and would count them
+    if timed:
+        out["present"] = _seconds(timed)
+        out["camera"], out["unmuted"] = _seconds(every("cam_iv")), _seconds(every("mic_iv"))
+        out["pct"] = 100 * out["camera"] / out["present"]
+    else:  # no reads behind the figures (made by hand)
+        for key in ("present", "camera", "unmuted", "pct"):
+            out[key] = max(p.get(key, 0) for p in parts)
+    for key in ("speak", "hand_n", "hand_t"):  # one speaker per read, so talk time never counts twice
+        out[key] = sum(p.get(key, 0) for p in parts)
+    out["speak_spans"] = sorted(every("speak_spans"))
+    out["turns"] = len(out["speak_spans"])
+    hands = sorted((span, answered) for p in parts
+                   for span, answered in zip(p.get("hand_spans", ()), p.get("hand_ans", ())))
+    out["hand_spans"], out["hand_ans"] = [h[0] for h in hands], [h[1] for h in hands]
+    react = defaultdict(int)
+    for p in parts:
+        for name, n in p.get("react", {}).items():
+            react[name] += n
+    out["react"] = dict(react)
+    out["devices"] = max(p.get("devices", 1) for p in parts)
+    out["tags"] = sorted({t for p in parts for t in p.get("tags", ())})
+    for key, pick in (("first", min), ("last", max)):
+        out[key] = pick((p[key] for p in parts if p.get(key)), default=None)
+    out["eng"] = engagement(out["speak"], out.get("pct", 0))
+    return out
+
+
+def engagement(speak, pct) -> str:
+    return ("● Spoke" if speak > 0 else "◆ Visible listener" if pct >= 80
+            else "◐ Partly visible" if pct >= 20 else "○ Camera off")
+
+
+def group_model(roster, order, chats, chat_key_, found=None) -> dict:
     """Group the dashboard's per-person stats by roster group/communicator (no metric re-implementation).
-    order = [(zoom display name, stats)], chats = {chat_key: {"msgs": [...]}}."""
-    zoom = [n for n, _ in order]
-    detail = rostermod.match_detail(roster, zoom)
+    order = [(zoom display name, stats)], chats = {chat_key: {"msgs": [...]}}. Who is who comes from `found`."""
+    found = found or attendance.summarise(zoom_list(order), roster, attendance.no_choices())
+    stats = dict(order)
     per = {}      # roster name -> merged metrics
     unmatched = []
-    for name, s in order:
-        joined = s["present"] > 0 or s["speak"] > 0
-        g = chats.get(chat_key_(name))
-        row = dict(joined=joined, present=s["present"] / 60, cam=s["pct"], talk=s["speak"] / 60,
-                   hands=s["hand_n"], chat=len(g["msgs"]) if g else 0, zoom=[name])
-        hit = detail.get(name)
-        if not hit:
-            if joined:
-                unmatched.append(dict(row, name=name, role="", listed=True))
+    for bucket, label, zooms in _records(order, found):
+        listed = label in roster.people and bucket in ("attended", "skipped")
+        if bucket == "skipped":
             continue
-        cur = per.get(hit[0])
-        if not cur:
-            per[hit[0]] = row
-        else:  # a second device / display name of the same person
-            cur["joined"] = cur["joined"] or joined
-            cur["present"] = max(cur["present"], row["present"])
-            cur["cam"] = max(cur["cam"], row["cam"])
-            for k in ("talk", "hands", "chat"):
-                cur[k] += row[k]
-            cur["zoom"].append(name)
+        m = merge_stats([stats[z] for z in zooms])
+        joined = m["present"] > 0 or m["speak"] > 0
+        sent = {k: len(chats[k]["msgs"]) for k in map(chat_key_, zooms) if k in chats}
+        row = dict(joined=joined, present=m["present"] / 60, cam=m["pct"], talk=m["speak"] / 60,
+                   hands=m["hand_n"], chat=sum(sent.values()), zoom=list(zooms))
+        if listed:
+            per[label] = row
+        elif joined:
+            unmatched.append(dict(row, name=label if bucket == "guest" else zooms[0], role="", listed=True))
     joined_names = {n for n, r in per.items() if r["joined"]}
     blank = dict(joined=False, present=0, cam=0, talk=0, hands=0, chat=0, zoom=[])
     blocks, summary = [], []
@@ -360,21 +424,21 @@ def group_model(roster, order, chats, chat_key_) -> dict:
         rows = []
         for e in b.entries:
             r = dict(per.get(e.name) or blank)
-            rows.append(dict(r, name=e.name, role=e.role, listed=e.listed))
+            rows.append(dict(r, name=e.name, role=e.role, listed=e.listed, skipped=e.name in found.skipped))
         nj = sum(1 for r in rows if r["joined"])
         comm = next((r for r in rows if r["role"] == "communicator"), None)
         label = (f"Group {b.group}" if b.kind == "group" else "Unassigned" if b.kind == "unassigned"
                  else rostermod.STAFF_LABEL)
+        total = sum(1 for r in rows if not r["skipped"])
         blocks.append(dict(kind=b.kind, group=b.group, label=label, communicator=b.communicator, rows=rows,
-                           joined=nj, total=len(rows), comm_joined=None if not comm else comm["joined"]))
+                           joined=nj, total=total, comm_joined=None if not comm else comm["joined"]))
         summary.append(dict(label=label, group=b.group, kind_group=b.kind == "group", communicator=b.communicator,
-                            comm_joined=None if not comm else comm["joined"], joined=nj, total=len(rows),
-                            pct=100 * nj / len(rows) if rows else 0, talk=sum(r["talk"] for r in rows)))
-    info = {}
-    for name, (rname, _, _) in detail.items():
-        info[name] = rostermod.person_groups(roster, rname)
+                            comm_joined=None if not comm else comm["joined"], joined=nj, total=total,
+                            pct=100 * nj / total if total else 0, talk=sum(r["talk"] for r in rows)))
+    info = {z: rostermod.person_groups(roster, label) for z, (bucket, _, label) in found.who.items()
+            if bucket == "attended" and label in roster.people}
     unmatched.sort(key=lambda r: r["name"].casefold())
-    return dict(blocks=blocks, summary=summary, unmatched=unmatched, info=info, detail=detail)
+    return dict(blocks=blocks, summary=summary, unmatched=unmatched, info=info, found=found)
 
 
 def people_order(order, gm):
@@ -384,6 +448,10 @@ def people_order(order, gm):
         inf = gm["info"].get(name)
         return (inf[0] if inf else (2000, 0), name.casefold())
     return sorted(order, key=key)
+
+
+COUNTED_AS = {"attended": "Attended", "guest": "Guest", "team": "Host or helper", "skipped": "Not counted",
+              "unsorted": "Not sorted"}
 
 
 def group_cols(gm, name):
@@ -416,7 +484,8 @@ def groups_card(gm, esc, mins=lambda v: f"{v:.1f}") -> str:
         if not r["listed"]:
             nm += " <span class=tag>not in class list</span>"
         if not r["joined"]:
-            return (f"<tr class=nj><td>{nm}</td><td><span class='st x'>Not joined</span></td>"
+            state = "Not counted" if r.get("skipped") else "Not joined"
+            return (f"<tr class=nj><td>{nm}</td><td><span class='st x'>{state}</span></td>"
                     "<td class=n>&mdash;</td><td class=n>&mdash;</td><td class=n>&mdash;</td><td class=n>&mdash;</td>"
                     "<td class=n>&mdash;</td><td></td></tr>")
         return (f"<tr><td>{nm}</td><td><span class='st j'>Joined</span></td><td class=n>{mins(r['present'])}</td>"
@@ -445,7 +514,7 @@ def groups_sheet(gm):
     def add(group, comm, r):
         j = r["joined"]
         rows.append([group, comm, r["name"], r["role"] or "not on roster", "yes" if r["listed"] else "no",
-                     "Yes" if j else "No", C(r["present"], "min") if j else None,
+                     "Yes" if j else "Not counted" if r.get("skipped") else "No", C(r["present"], "min") if j else None,
                      C(r["cam"] / 100, "pct") if j else None, C(r["talk"], "min") if j else None,
                      C(r["hands"], "int") if j else None, C(r["chat"], "int") if j else None,
                      "; ".join(r["zoom"]) or None])
@@ -481,18 +550,18 @@ def make_workbook(m: dict) -> bytes:
     # ---- People -------------------------------------------------------------------
     gm = m.get("groups")
     p_rows = [[n for n, _ in people_cols] + (["Group", "Communicator"] if gm else [])]
-    for name, s in m.get("people_order") or order:
-        g = m["chats"].get(chat_key_(name))
+    for p in m["persons"]:
+        s = p["stats"]
         react = "; ".join(f"{k} ×{v}" for k, v in sorted(s["react"].items(), key=lambda kv: (-kv[1], kv[0])))
-        rooms = "; ".join(room_label_(r) for r in sorted(m["room_spans"].get(chat_key_(name), {})))
-        p_rows.append([name, KIND_LABEL[m.get("kinds", {}).get(name, "participant")], s["eng"], C(s["devices"], "int"), C(local(s["first"]), "time"), C(local(s["last"]), "time"),
-                       C(s["present"] / 60, "min"), C(s["camera"] / 60, "min"), C(s["pct"] / 100, "pct"),
-                       C(s["unmuted"] / 60, "min"), C(s["speak"] / 60, "min"), C(s["turns"], "int"),
-                       C(s["speak"] / m["total_speak"], "pct"), C(s["hand_n"], "int"), C(s["hand_t"] / 60, "min"),
-                       react, C(len(g["msgs"]) if g else 0, "int"), rooms]
-                      + (list(group_cols(gm, name)) if gm else []))
+        p_rows.append([p["name"], KIND_LABEL[p["kind"]], s["eng"], C(s["devices"], "int"), C(local(s["first"]), "time"),
+                       C(local(s["last"]), "time"), C(s["present"] / 60, "min"), C(s["camera"] / 60, "min"),
+                       C(s["pct"] / 100, "pct"), C(s["unmuted"] / 60, "min"), C(s["speak"] / 60, "min"),
+                       C(s["turns"], "int"), C(s["speak"] / m["total_speak"], "pct"), C(s["hand_n"], "int"),
+                       C(s["hand_t"] / 60, "min"), react, C(p["messages"], "int"), p["rooms"],
+                       COUNTED_AS.get(p["cat"], ""), "; ".join(p["zoom"])]
+                      + (list(group_cols(gm, p["primary"])) if gm else []))
     last = max(len(p_rows), 2)
-    people = X.Sheet("People", p_rows, widths=[28, 13, 18, 8, 9, 9, 11, 11, 10, 11, 10, 7, 10, 8, 11, 22, 13, 22]
+    people = X.Sheet("People", p_rows, widths=[28, 13, 18, 8, 9, 9, 11, 11, 10, 11, 10, 7, 10, 8, 11, 22, 13, 22, 15, 30]
                      + ([10, 16] if gm else []),
                      freeze=(1, 1), table="tPeople",
                      cond=[X.DataBar(f"G2:G{last}"), X.DataBar(f"K2:K{last}", "FFF59E0B"),
@@ -574,13 +643,18 @@ def make_workbook(m: dict) -> bytes:
                       f"{x['joined']} / {x['total']} ({x['pct']:.0f}%)",
                       "" if x["comm_joined"] is None else "Yes" if x["comm_joined"] else "No"])
     if final:
-        notes = [[C("Notes", "title")], [], section("How to use")] + how_to(FINAL_HOW_TO)
+        notes = [[C("Notes", "title")]]
+        if m["notes"]:
+            notes += [[], section("Names to check")] + [[n] for n in m["notes"]]
+        notes += [[], section("How to use")] + how_to(FINAL_HOW_TO)
         notes += [[], section("Timeline legend"),
                   [C("Speaking", "leg4"), "Speaking in that 5-minute slot"], [C("Camera on", "leg2"), "Camera on"],
                   [C("Present", "leg1"), "Present, camera off"], [C("blank", "center"), "Not seen"],
                   [], section("People sheet columns"), [C("Column", "header"), C("Meaning", "header")]]
         notes += [[a, b] for a, b in people_cols]
     else:
+        if m["notes"]:
+            S += [[], section("Names to check")] + [[n] for n in m["notes"]]
         S += [[], section("How to use")] + how_to(HOW_TO)
         S += [[], section("Timeline legend"),
               [C(3, "leg4"), "Speaking in that 5-minute slot"], [C(2, "leg2"), "Camera on"],
@@ -642,64 +716,46 @@ def date_long(d) -> str:
     return f"{d:%A}, {d.day} {d:%B %Y}"
 
 
-def merge_people(order, gm, roster, roles=None, hosts=frozenset()) -> list:
-    """One record per person for the final report: Zoom names matched to the same roster person are merged
-    (counted once). order = [(zoom name, stats)]; gm = group_model or None."""
-    detail = gm["detail"] if gm else {}
-    out = {}
-    for name, s in order:
-        joined = s["present"] > 0 or s["speak"] > 0
-        hit = detail.get(name)
-        rname = hit[0] if hit else None
-        key = ("r", rname) if rname else ("z", name)
-        p = out.get(key)
-        if p is None:
-            if rname:
-                gk, _, _ = rostermod.person_groups(roster, rname)
-                rroles = {e.role for e in roster.people[rname].entries}
-                first = gk[0]
-                if "staff" in rroles or "leader" in rroles:
-                    glabel, gnum, gsort = "Staff", None, (3000, 0)
-                elif first < 1000:
-                    glabel, gnum, gsort = f"Group {first}", first, gk
-                else:
-                    glabel, gnum, gsort = "Unassigned", None, gk
-                disp = rname
-                kind = "leader" if "leader" in rroles else "host" if "staff" in rroles else "communicator" if "communicator" in rroles else "participant"
+def merge_people(order, gm, roster, roles=None, hosts=frozenset(), found=None) -> list:
+    """One record per person for the report, as attendance.summarise tells them apart (`found`, else gm's)."""
+    found = found or (gm["found"] if gm else
+                      attendance.summarise(zoom_list(order, roles, hosts), roster, attendance.no_choices()))
+    stats = dict(order)
+    out = []
+    for bucket, label, zooms in _records(order, found):
+        m = merge_stats([stats[z] for z in zooms])
+        rname = label if roster and bucket in ("attended", "skipped") and label in roster.people else None
+        syms = [x for z in zooms for x in (z, stats[z].get("sym", "")) if x]
+        primary = max(zooms, key=lambda z: stats[z]["present"])
+        if rname:
+            gk = rostermod.person_groups(roster, rname)[0]
+            rroles = {e.role for e in roster.people[rname].entries}
+            first = gk[0]
+            if "staff" in rroles or "leader" in rroles:
+                glabel, gnum, gsort = "Staff", None, (3000, 0)
+            elif first < 1000:
+                glabel, gnum, gsort = f"Group {first}", first, gk
             else:
-                disp, gnum, gsort = (SYM_STRIP_RE.sub("", name) or name), None, (2000, 0)
-                kind = symbol_kind(name, roles=roles)
-                glabel = (KIND_LABEL[kind] if kind != "participant" else "Not on roster" if roster else "")
-            p = dict(key=key, name=disp, roster=rname, kind=kind, staff=kind != "participant", glabel=glabel,
-                     gnum=gnum, gsort=gsort, syms=[],
-                     zoom=[], joined=False, present=0.0, pct=0.0, talk=0.0, hands=0, first=None, last=None,
-                     tags=set(), primary=name, _best=-1.0, spans=[])
-            out[key] = p
-        p["zoom"].append(name)
-        p["syms"] += [x for x in (name, s.get("sym", "")) if x]
-        p["joined"] = p["joined"] or joined
-        p["present"] = max(p["present"], s["present"])
-        p["pct"] = max(p["pct"], s.get("pct", 0))
-        p["talk"] += s["speak"]
-        p["hands"] += s.get("hand_n", 0)
-        p["tags"] |= set(s.get("tags", ()))
-        p["spans"] += [tuple(x) for x in s.get("pres_spans", ())]
-        for k, pick in (("first", min), ("last", max)):
-            v = s.get(k)
-            if v is not None:
-                p[k] = v if p[k] is None else pick(p[k], v)
-        if s["present"] > p["_best"]:
-            p["_best"], p["primary"] = s["present"], name
-    for p in out.values():  # a roster staff member is the leader when any of their Zoom names has ^
-        if p["roster"] and p["kind"] == "host" and symbol_kind(*p.pop("syms"), roles=roles) == "leader":
-            p["kind"] = "leader"
-        elif not p["roster"]:
-            host = any(ident_key(z) in hosts for z in p["zoom"])
-            p["kind"] = symbol_kind(*p.pop("syms"), roles=roles, host=host)
-            p["staff"] = p["kind"] != "participant"
-            p["glabel"] = (KIND_LABEL[p["kind"]] if p["staff"] else "Not on roster" if roster else "")
-        p.pop("syms", None)
-    return list(out.values())
+                glabel, gnum, gsort = "Unassigned", None, gk
+            disp = rname
+            kind = ("leader" if "leader" in rroles else "host" if "staff" in rroles
+                    else "communicator" if "communicator" in rroles else "participant")
+            # a roster staff member is the leader when any of their Zoom names has ^
+            if kind == "host" and symbol_kind(*syms, roles=roles) == "leader":
+                kind = "leader"
+        else:
+            disp = label if bucket in ("attended", "guest", "team", "skipped") else SYM_STRIP_RE.sub("", label) or label
+            # someone counted, or a guest, is a participant whatever symbol they use
+            kind = "participant" if bucket in ("attended", "guest") else symbol_kind(
+                *syms, roles=roles, host=any(ident_key(z) in hosts for z in zooms))
+            glabel = KIND_LABEL[kind] if kind != "participant" else "Not on roster" if roster else ""
+            gnum, gsort = None, (2000, 0)
+        out.append(dict(key=(bucket, label if bucket else primary), cat=bucket, name=disp, roster=rname, kind=kind,
+                        staff=kind != "participant", glabel=glabel, gnum=gnum, gsort=gsort, zoom=list(zooms),
+                        primary=primary, stats=m, joined=m["present"] > 0 or m["speak"] > 0, present=m["present"],
+                        pct=m.get("pct", 0), talk=m["speak"], hands=m.get("hand_n", 0), tags=set(m.get("tags", ())),
+                        spans=[tuple(x) for x in m.get("pres_spans", ())], first=m.get("first"), last=m.get("last")))
+    return out
 
 
 def roster_people(gm) -> list:
@@ -734,7 +790,7 @@ def breakout_places(rooms_reads, people, key_fn=chat_key) -> tuple:
     Returns ({person key: [label, ...]}, {label: (number or None, sort base)})."""
     owner = {}
     for p in people:
-        if p["kind"] in ("participant", "communicator", "assistant"):
+        if p["kind"] in ("participant", "communicator", "assistant") and p.get("cat") != "skipped":
             for k in {key_fn(z) for z in p["zoom"]} | {key_fn(p["name"])}:
                 if k:
                     owner[k] = p["key"]
@@ -778,7 +834,7 @@ def apply_breakouts(gm, people, places, meta):
     for b in gm["blocks"]:
         for r in b["rows"]:
             row_of.setdefault(r["name"], r)
-    unm = {r["name"]: r for r in gm["unmatched"]}
+    unm = {z: r for r in gm["unmatched"] for z in r["zoom"]}
     members = defaultdict(list)
     for pk, labels in places.items():
         p = by_key[pk]
@@ -811,7 +867,8 @@ def apply_breakouts(gm, people, places, meta):
         if not rows:
             continue
         comm = next((r for r in rows if r["role"] == "communicator"), None)
-        blocks.append(dict(b, rows=rows, joined=sum(1 for r in rows if r["joined"]), total=len(rows),
+        blocks.append(dict(b, rows=rows, joined=sum(1 for r in rows if r["joined"]),
+                           total=sum(1 for r in rows if not r.get("skipped")),
                            comm_joined=None if not comm else comm["joined"]))
     placed_zoom = {z for pk in places for z in by_key[pk]["zoom"]}
     summary = [dict(label=b["label"], group=b["group"], kind_group=b["kind"] == "group", communicator=b["communicator"],
@@ -819,7 +876,7 @@ def apply_breakouts(gm, people, places, meta):
                     pct=100 * b["joined"] / b["total"] if b["total"] else 0,
                     talk=sum(r["talk"] for r in b["rows"])) for b in blocks]
     return dict(gm, blocks=blocks, summary=summary, info=info,
-                unmatched=[r for r in gm["unmatched"] if r["name"] not in placed_zoom])
+                unmatched=[r for r in gm["unmatched"] if not placed_zoom & set(r["zoom"])])
 
 
 def _union_spans(spans, bridge=BRIDGE_S):
@@ -894,11 +951,13 @@ def jl_view(jl, key):
     return sorted(rows, key=lambda r: (r["last"] if key == "early" else r["first"], r["name"].casefold()))
 
 
-def final_numbers(people, gm, session_s, peak, fmt_t) -> dict:
+def final_numbers(people, gm, session_s, peak, fmt_t, found=None) -> dict:
     """Headline tiles, follow-up lists and chart data of the final report from merged `people`."""
     has_roster = gm is not None
-    parts = [p for p in people if p["joined"] and not p["staff"]]
-    staff = [p for p in people if p["joined"] and p["staff"]]
+    found = found or gm["found"]
+    counted = [p for p in people if p["joined"] and p.get("cat") != "skipped"]
+    parts = [p for p in counted if not p["staff"]]
+    staff = [p for p in counted if p["staff"]]
     seen = [p for p in parts if p["present"] > 0]
     spoke = [p for p in parts if p["talk"] > 0]
     never = [p for p in seen if p["pct"] == 0]
@@ -907,13 +966,20 @@ def final_numbers(people, gm, session_s, peak, fmt_t) -> dict:
     staff_talk = sum(p["talk"] for p in staff)
     peak_txt = f"peak {peak[1]} at {fmt_t(peak[0])}" if peak else ""
     tiles = []
-    n_joined = sum(1 for p in people if p["joined"])
-    ctx = peak_txt
+    ctx, rp = peak_txt, roster_people(gm) if has_roster else []
     if has_roster:
-        rp = roster_people(gm)
-        j, t = sum(1 for x in rp if x[2]), len(rp)
-        ctx = f"{j} of {t} on the class list" + (" · " + peak_txt if peak_txt else "")
-    tiles.append(dict(label="Attended", value=str(n_joined), unit="people", ctx=ctx))
+        j = len({x[0] for x in rp} & set(found.attended))
+        ctx = f"{j} of {len(rp)} on the class list" + (" · " + peak_txt if peak_txt else "")
+
+    def tile(label, n, ctx=""):
+        tiles.append(dict(label=label, value=str(n), unit="people", ctx=ctx))
+
+    tile("Attended", len(found.attended), ctx)
+    if has_roster:
+        tile("Not joined", len(found.not_joined), attendance.to_check(len(attendance.notes(found))))
+    tile("Guests", len(found.guests))
+    tile("Hosts and helpers", len(found.team))
+    tile("In Zoom", sum(1 for p in people if p["joined"]))
     if seen:
         med = sorted(p["present"] for p in seen)
         med = med[len(med) // 2] if len(med) % 2 else (med[len(med) // 2 - 1] + med[len(med) // 2]) / 2
@@ -941,7 +1007,7 @@ def final_numbers(people, gm, session_s, peak, fmt_t) -> dict:
     hands = sorted(((p["name"], p["glabel"], p["gsort"]) for p in unans), key=key)
     follow.append(dict(title="Hand raised, not answered", rows=[(n, g) for n, g, _ in hands], warn=True))
     if has_roster:
-        nj = [(n, lbl, k) for n, lbl, joined, k in roster_people(gm) if not joined]
+        nj = [(n, lbl, k) for n, lbl, _, k in rp if n in found.not_joined]
         nj.sort(key=key)
         follow.append(dict(title="Not joined", rows=[(n, g) for n, g, _ in nj], warn=False))
     nv = sorted(((p["name"], p["glabel"], p["gsort"]) for p in never), key=key)
@@ -965,7 +1031,8 @@ def live_numbers(base, gm, now_people, cam_people, hands, left, peak, fmt_t) -> 
     ctx = peak_txt
     if gm is not None:
         rp = roster_people(gm)
-        ctx = " · ".join(x for x in (peak_txt, f"{sum(1 for r in rp if r[2])} of {len(rp)} class list joined") if x)
+        came = len({r[0] for r in rp} & set(gm["found"].attended))
+        ctx = " · ".join(x for x in (peak_txt, f"{came} of {len(rp)} class list joined") if x)
     cam = len(cam_people)
     hands = sorted(hands, key=lambda h: (-h[1], h[0]["name"].casefold()))
     tiles = [dict(label="In the meeting", value=str(n_now), unit="people", ctx=ctx),
@@ -1055,6 +1122,7 @@ th{font-size:13px;font-weight:600;color:var(--text2);border-bottom:1px solid var
 .nb b{font-size:30px;line-height:1.1;font-weight:700;font-variant-numeric:tabular-nums} .nb span{font-size:13px;color:var(--text2)}
 .nb:hover{border-color:var(--line)} .nb.on{border-color:var(--accent);background:var(--sel);box-shadow:inset 0 0 0 1px var(--accent)}
 .nb.warn b{color:var(--warn)}
+.nb small{font-size:12px;color:var(--warntext);font-weight:600} #notes ul{margin:0;padding-left:20px} #notes li{margin:4px 0}
 .gcs{display:flex;flex-wrap:wrap;gap:8px}
 .gc{height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--text);font:500 13px system-ui,sans-serif;cursor:pointer;font-variant-numeric:tabular-nums}
 .gc.on{border-color:var(--accent);background:var(--sel);box-shadow:inset 0 0 0 1px var(--accent)}
@@ -1182,10 +1250,13 @@ def _esc(x) -> str:
     return html.escape(str(x), quote=True)
 
 
-FINAL_NUMS = (("att", "Attended"), ("spoke", "Spoke"), ("left", "Left early"), ("late", "Joined late"),
-              ("nj", "Not joined"), ("unans", "Hand not answered"), ("never", "Camera never on"))
-LIVE_NUMS = (("in", "In the meeting"), ("spoke", "Spoke"), ("left", "Left early"), ("nj", "Not joined"),
-             ("hands", "Hands up"), ("camoff", "Camera off"))
+COUNT_NUMS = (("att", "Attended"), ("nj", "Not joined"), ("guest", "Guests"), ("team", "Hosts and helpers"),
+              ("unsorted", "Not sorted"))  # the same numbers the web page and the WhatsApp text give
+COUNT_FLAG = {"attended": "att", "guest": "guest", "team": "team", "unsorted": "unsorted"}
+FINAL_NUMS = COUNT_NUMS + (("zoom", "In Zoom"), ("spoke", "Spoke"), ("left", "Left early"), ("late", "Joined late"),
+                           ("unans", "Hand not answered"), ("never", "Camera never on"))
+LIVE_NUMS = (("in", "In the meeting"),) + COUNT_NUMS + (("spoke", "Spoke"), ("left", "Left early"),
+                                                        ("hands", "Hands up"), ("camoff", "Camera off"))
 TEAM_TAG = "@team"
 
 
@@ -1204,11 +1275,12 @@ def _epoch(t) -> int:
     return int(t.timestamp()) if t else 0
 
 
-def table_rows(people, gm, jl, in_now, final, waits, cam_now, detail_of, fmt_t) -> list:
+def table_rows(people, gm, jl, in_now, final, waits, cam_now, detail_of, fmt_t, found=None) -> list:
     """The one people table: a dict per row (joined people, then roster people who never joined), in default order.
     waits = {person key: seconds a hand has been up}; cam_now = person keys with the camera on in the latest read;
-    detail_of(person) = the details panel html. Filter flags: att in spoke never unans hands camoff left late nj
-    (spoke / never / unans / hands / camoff are participants only)."""
+    detail_of(person) = the details panel html. Filter flags: att nj guest team unsorted (what the person is counted
+    as, from `found`), zoom in spoke never unans hands camoff left late (spoke / never / unans / hands / camoff are
+    participants only). Someone marked "Don't count" has none but zoom and in."""
     tag_map = {}
     if gm:
         for b in gm["blocks"]:
@@ -1234,16 +1306,17 @@ def table_rows(people, gm, jl, in_now, final, waits, cam_now, detail_of, fmt_t) 
             gtext = shorts
         if team:
             tags.append(TEAM_TAG)
-        flags = ["att"]
+        flags = [f for f in (COUNT_FLAG.get(p["cat"]), "zoom") if f]
+        skipped = p["cat"] == "skipped"
         if p["key"] in in_now:
             flags.append("in")
         j = jl_by.get(p["key"])
         status, warn = "", False
-        if j and j["status"] == "early":
+        if j and j["status"] == "early" and not skipped:
             flags.append("left")
-        elif j and j["status"] == "late":
+        elif j and j["status"] == "late" and not skipped:
             flags.append("late")
-        if not p["staff"]:
+        if not p["staff"] and not skipped:
             if p["talk"] > 0:
                 flags.append("spoke")
             if p["present"] > 0 and p["pct"] == 0:
@@ -1254,7 +1327,9 @@ def table_rows(people, gm, jl, in_now, final, waits, cam_now, detail_of, fmt_t) 
                 flags.append("hands")
             if p["key"] in in_now and p["key"] not in cam_now:
                 flags.append("camoff")
-        if not p["staff"] and final and "unans" in p["tags"]:
+        if skipped:
+            status = "Not counted"
+        elif not p["staff"] and final and "unans" in p["tags"]:
             status, warn = "Hand not answered", True
         elif not p["staff"] and p["key"] in waits:
             status, warn = f"Hand up {wait_txt(waits[p['key']])}", True
@@ -1277,15 +1352,18 @@ def table_rows(people, gm, jl, in_now, final, waits, cam_now, detail_of, fmt_t) 
                 else p["gsort"][0] * 10 + p["gsort"][1]),
             si=_epoch(first), sl=_epoch(last) if "left" in flags else 0, detail=detail_of(p)))
     if gm:
-        for n, lbl, joined, k in roster_people(gm):
-            if joined:
+        shown, found = {p["roster"] for p in people if p["joined"]}, found or gm["found"]
+        for n, lbl, _, k in roster_people(gm):
+            out_of_count = n in found.skipped and n not in shown
+            if n not in found.not_joined and not out_of_count:
                 continue
             staff = lbl == "Staff"
             tags = [] if staff else list(tag_map.get(n, []))
             rows.append(dict(
                 key=("nj", n), name=n, zoom="", zoom_differs=False, search=n.lower(), kind="participant", tags=tags,
-                group="Staff" if staff else ", ".join(short_group(t) for t in tags) or short_group(lbl), flags=["nj"],
-                span="—", present=0, pct=0, talk=0, hands=0, status="Not joined", warn=False, nj=True,
+                group="Staff" if staff else ", ".join(short_group(t) for t in tags) or short_group(lbl),
+                flags=[] if out_of_count else ["nj"], span="—", present=0, pct=0, talk=0, hands=0,
+                status="Not counted" if out_of_count else "Not joined", warn=False, nj=True,
                 sg=30002 if staff else k[0] * 10 + k[1], si=0, sl=0, detail=""))
     rows.sort(key=lambda r: (r["sg"], r["name"].casefold()))
     return rows
@@ -1298,6 +1376,8 @@ def number_buttons(rows, final, has_roster) -> list:
         if k == "nj" and not has_roster:
             continue
         n = sum(1 for r in rows if k in r["flags"])
+        if k == "unsorted" and not n:
+            continue
         out.append((k, lbl, n, k == "hands" and n > 0))
     return out
 
@@ -1430,9 +1510,13 @@ def _more_html(fm) -> str:
 
 def final_page(fm, live=False) -> str:
     """Render the report page from the assembled model `fm`; live=True is the auto-refreshing in-session version."""
+    check = attendance.to_check(len(fm.get("notes", ())))
     nums = "".join(
-        f"<button type=button class='nb{' warn' if warn else ''}' data-f='{k}'><b>{n}</b><span>{_esc(lbl)}</span></button>"
+        f"<button type=button class='nb{' warn' if warn else ''}' data-f='{k}'><b>{n}</b><span>{_esc(lbl)}</span>"
+        + (f"<small>{_esc(check)}</small>" if k == "nj" and check else "") + "</button>"
         for k, lbl, n, warn in fm["nums"])
+    notes = "".join(f"<li>{_esc(n)}</li>" for n in fm.get("notes", ()))
+    notes = f"<section class=card id=notes><h2>Notes</h2><ul>{notes}</ul></section>" if notes else ""
     chips = "".join(f"<button type=button class=gc data-g='{_esc(k)}' title='{_esc(t)}'>{_esc(txt)}</button>"
                     for k, txt, t in fm["gchips"])
     if live:
@@ -1456,7 +1540,7 @@ def final_page(fm, live=False) -> str:
             f"<style>{FINAL_CSS}</style></head><body><div class=page>"
             f"<header class=hd><div><div class=k>{_esc(fm['seminar'])} · {kind}</div><h1>{_esc(fm['date_long'])}</h1>"
             f"<div class=s>{_esc(fm['sub'])}</div></div>{acts}</header>"
-            f"<section class=nums id=nums aria-label='Filters'>{nums}</section>"
+            f"<section class=nums id=nums aria-label='Filters'>{nums}</section>{notes}"
             + (f"<section class=gcs id=gcs aria-label='Groups'>{chips}</section>" if chips else "")
             + f"{_people_html(fm)}{_more_html(fm)}<div class=ft>{foot}</div></div>"
             + ("" if fm.get("email_safe") else f"<script type=\"application/octet-stream\" id=xlsx>{fm['xlsx_b64']}</script>")
@@ -1464,7 +1548,7 @@ def final_page(fm, live=False) -> str:
 
 
 def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | None = None, roster=None,
-          *, seminar: str, tz: timezone = IST) -> str:
+          *, seminar: str, tz: timezone = IST, choices: dict | None = None) -> str:
     """Render the page, with every time shown in `tz`. final=True: no auto-reload, health pill "Final". If `export`
     is a dict it is filled with the tabular model: people (header+rows), chat, events, summary_html, plus here_now,
     zoom_people and listed (class-list counts) for live.json."""
@@ -1504,6 +1588,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
 
     stats = defaultdict(lambda: {"present": 0.0, "camera": 0.0, "unmuted": 0.0, "speak": 0.0, "turns": 0,
                                  "first": None, "last": None, "cam_spans": [], "pres_spans": [],
+                                 "pres_iv": [], "cam_iv": [], "mic_iv": [],
                                  "mic_spans": [], "speak_spans": [], "hand_spans": [], "react": {}})
 
     def add_span(spans, start, end, bridge=BRIDGE_S):
@@ -1534,10 +1619,13 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
             mic = any("audio unmuted" in x for x in lows)
             s["present"] += dur
             add_span(s["pres_spans"], r["_ts"], end)
+            s["pres_iv"].append((r["_ts"], end))
             if cam:
                 add_span(s["cam_spans"], r["_ts"], end)
+                s["cam_iv"].append((r["_ts"], end))
             if mic:
                 add_span(s["mic_spans"], r["_ts"], end, bridge=5)
+                s["mic_iv"].append((r["_ts"], end))
             s["camera"] += dur if cam else 0
             s["unmuted"] += dur if mic else 0
             s["first"] = s["first"] or r["_ts"]
@@ -1842,17 +1930,17 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         if name in present_now and chat_key(name) not in chat_keys:
             tags.append("nochat")
         s["tags"] = tags
-        s["eng"] = ("● Spoke" if s["speak"] > 0 else "◆ Visible listener" if pct >= 80
-                    else "◐ Partly visible" if pct >= 20 else "○ Camera off")
+        s["eng"] = engagement(s["speak"], pct)
     seg_count = defaultdict(int)
     for s in stats.values():
         for t in s["tags"]:
             seg_count[t] += 1
 
     order = sorted(stats.items(), key=lambda kv: (-kv[1]["speak"], -kv[1]["present"], kv[0].lower()))
-    gm = group_model(roster, order, chats, chat_key) if roster else None
-    porder = people_order(order, gm) if gm else order
-    kinds = {z: p["kind"] for p in merge_people(order, gm, roster, roles, hosts) for z in p["zoom"]}
+    zoom = zoom_list(order, roles, hosts)
+    found = attendance.summarise(zoom, roster, choices or attendance.no_choices())
+    gm = group_model(roster, order, chats, chat_key, found) if roster else None
+    kinds = {z: p["kind"] for p in merge_people(order, gm, roster, roles, hosts, found) for z in p["zoom"]}
     # ---- series for charts/sparklines ---------------------------------------------
     series = [(r["_ts"], len({ident_key(person(i)) for i in r["items"]}),
                len({ident_key(person(i)) for i in r["items"] if "video on" in i.lower()})) for r in full]
@@ -2024,17 +2112,16 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                       f"<div class=glist>{''.join(blocks)}</div>")
 
     fm = None
-    people = merge_people(order, gm, roster, roles, hosts)
+    people = merge_people(order, gm, roster, roles, hosts, found)
     places, place_meta = breakout_places(rooms_reads, people) if rooms_reads else ({}, {})
     if gm and places:  # breakout-room membership overrides the roster group for this session
         gm = apply_breakouts(gm, people, places, place_meta)
-        porder = people_order(order, gm)
     last_ts = full[-1]["_ts"] if full else since
     breakout = detect_breakout(away_ts, [(t, n) for t, n, _ in series], panel_all, last_ts)
     main_end = breakout[0] if breakout else last_ts
     main_series = [(t, n) for t, n, _ in series if not (breakout and breakout[0] <= t <= breakout[1])]
     peak_m = max(main_series, key=lambda x: x[1]) if main_series else None
-    numbers = final_numbers(people, gm, (main_end - since).total_seconds(), peak_m, fmt_t)
+    numbers = final_numbers(people, gm, (main_end - since).total_seconds(), peak_m, fmt_t, found)
     z2p = {z: q for q in people for z in q["zoom"]}
     in_now = {z2p[z]["key"] for z in present_now if z in z2p}
     waits, cam_now_p = {}, set()
@@ -2065,8 +2152,6 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                 continue
             gone.append((q, q["last"]))
         numbers = live_numbers(numbers, gm, in_now, cam_now_p, list(waits.values()), gone, peak_m, fmt_t)
-    by_zoom = dict(stats)
-
     def group_text(p):
         if p["roster"] and not p.get("placed"):
             return "Staff" if p["staff"] else rostermod.person_groups(roster, p["roster"])[1]
@@ -2086,7 +2171,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     jl = join_leave(people, late_base, breakout, in_now, final, last_seen, last_full_ts, group_text, fmt_t)
 
     rows = table_rows(people, gm, jl, in_now, final, {k: w for k, (_, w) in waits.items()}, cam_now_p,
-                      lambda q: details(q["primary"], by_zoom[q["primary"]]), fmt_t)
+                      lambda q: details(q["primary"], q["stats"]), fmt_t, found)
     ev_li = "".join(
         f"<li><span class=tm>{fmt_t(t)}</span><b>{esc(n)}</b><span>"
         f"{esc(leave_label(n, t)) if k == 'leave' else EV_TXT[k][1]}</span></li>" for t, k, n in events)
@@ -2101,10 +2186,11 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     else:
         chat_note, chat_list = "Chat was not recorded this session.", ""
     incomplete = f"Last incomplete read at {last_partial}." if partial else "No incomplete reads."
-    team = {k: sorted((q["name"] for q in people if q["joined"] and q["kind"] == k), key=str.casefold)
+    team = {k: sorted((q["name"] for q in people if q["joined"] and q["kind"] == k and q["cat"] != "skipped"),
+                      key=str.casefold)
             for k in ("leader", "host", "communicator", "assistant")}
     fm = dict(
-        seminar=seminar, team=team,
+        seminar=seminar, team=team, notes=attendance.notes(found),
         date=date_txt, date_long=date_long(since.astimezone(tz).date()), tz=tz_name, folder=raw_dir.name,
         sub=(f"{fmt_t(since)} – {fmt_t(last_ts)} {tz_name}" if final
              else f"since {fmt_t(since)} · updated {gen} {tz_name}")
@@ -2120,33 +2206,40 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         quality_html=f"{esc(incomplete)} {esc(chat_note)}{chat_list}", rooms_html=rooms_html,
         built=now_local.strftime("%Y-%m-%d %H:%M"), stamp=download_stamp(now_local, since.astimezone(tz).date()))
 
+    persons = []
+    for p in people:
+        keys = {chat_key(z) for z in p["zoom"]}
+        persons.append(dict(
+            p, messages=sum(len(chats[k]["msgs"]) for k in keys if k in chats),
+            rooms="; ".join(dict.fromkeys(room_label(room) for k in sorted(keys)
+                                          for room in sorted(room_spans.get(k, {}))))))
+    persons.sort(key=lambda p: ((gm and gm["info"].get(p["primary"]) or ((2000, 0),))[0], p["name"].casefold()))
+
     if export is not None:
         def cell(x):  # neutralise spreadsheet formulas
             return "'" + x if isinstance(x, str) and x[:1] in ("=", "+", "-", "@") else x
-        people = []
-        for name, s in porder:
-            g = chats.get(chat_key(name))
-            people.append([cell(name), s["devices"], fmt_t(s["first"]), fmt_t(s["last"]), mins(s["present"]),
-                           mins(s["camera"]), f"{s['pct']:.0f}", mins(s["unmuted"]), mins(s["speak"]), s["turns"],
-                           f"{100 * s['speak'] / total_speak:.0f}", s["hand_n"], mins(s["hand_t"]),
-                           cell("; ".join(f"{k} x{v}" for k, v in sorted(s["react"].items(), key=lambda kv: (-kv[1], kv[0])))),
-                           len(g["msgs"]) if g else 0,
-                           cell("; ".join(room_label(room) for room in sorted(room_spans.get(chat_key(name), {}))))]
-                          + ([cell(v) for v in group_cols(gm, name)] if gm else []))
+        rows_out = []
+        for p in persons:
+            s = p["stats"]
+            rows_out.append([cell(p["name"]), s["devices"], fmt_t(s["first"]), fmt_t(s["last"]), mins(s["present"]),
+                             mins(s["camera"]), f"{s['pct']:.0f}", mins(s["unmuted"]), mins(s["speak"]), s["turns"],
+                             f"{100 * s['speak'] / total_speak:.0f}", s["hand_n"], mins(s["hand_t"]),
+                             cell("; ".join(f"{k} x{v}" for k, v in sorted(s["react"].items(), key=lambda kv: (-kv[1], kv[0])))),
+                             p["messages"], cell(p["rooms"]), COUNTED_AS.get(p["cat"], ""), cell("; ".join(p["zoom"]))]
+                            + ([cell(v) for v in group_cols(gm, p["primary"])] if gm else []))
         export["here_now"] = len(in_now)
         export["listed"] = None
-        if gm:  # class-list people only: breakout rooms also put others into the group blocks
-            export["listed"] = {"joined": sum(1 for n, _, joined, _ in roster_people(gm)
-                                              if joined and n in roster.people), "total": len(roster.people)}
-        export["zoom_people"] = [{"name": z, "joined": s["present"] > 0 or s["speak"] > 0, "kind": kinds[z],
-                                  # "kind" may come from the class list; this is what Zoom itself shows
-                                  "zoom_kind": symbol_kind(z, s["sym"], roles=roles, host=ident_key(z) in hosts),
-                                  "last": s["last"].isoformat() if s["last"] else None} for z, s in order]
+        if gm:
+            came = len(found.attended)
+            export["listed"] = {"joined": came, "total": came + len(found.not_joined)}
+        export["zoom_people"] = [dict(p, kind=kinds[p["name"]]) for p in zoom]  # "kind" may come from the class list
+        export["built"] = attendance.counted(found)
         export["people_header"] = ["name", "devices", "first_seen", "last_seen", "present_min", "camera_min",
                                    "camera_pct", "unmuted_min", "talk_min", "turns", "talk_share_pct", "raises",
-                                   "hand_up_min", "reactions", "chat_messages", "rooms"] + (
+                                   "hand_up_min", "reactions", "chat_messages", "rooms", "counted_as",
+                                   "zoom_names"] + (
                                        ["group", "communicator"] if gm else [])
-        export["people"] = people
+        export["people"] = rows_out
         export["groups"] = gm
         export["chat"] = [[cell(g["name"]), tm, cell(tx)] for _, g in sorted(chats.items(), key=lambda kv: kv[1]["sort"])
                           for tm, tx in g["msgs"]]
@@ -2165,7 +2258,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         follow=fm["numbers"]["follow"] if final else None,
         jl=jl, ist_fmt=fmt_t, tz=tz,
         seminar=seminar, kinds=kinds,
-        kpis=kpi_rows, insights=ins_txt, order=order, groups=gm, people_order=porder, total_speak=total_speak, chats=chats,
+        kpis=kpi_rows, insights=ins_txt, order=order, groups=gm, persons=persons, notes=fm["notes"], total_speak=total_speak, chats=chats,
         stat_keys=stat_keys, events=events, room_spans=room_spans,
         rooms_last=rooms_reads[-1] if rooms_reads else None,
         leave_label=leave_label, ev_text=lambda k: EV_TXT[k][1], room_label=room_label, chat_key=chat_key))
@@ -2194,7 +2287,7 @@ def write_csv(path: Path, header, rows) -> None:
 def write_live(folder: Path, export: dict, tz: timezone) -> None:
     """Write <folder>/live.json from a build() export. A failure (a reader may hold the file) only warns."""
     live = {"updated": datetime.now(tz).isoformat(timespec="seconds"), "here_now": export["here_now"],
-            "zoom_people": export["zoom_people"], "listed": export["listed"]}
+            "zoom_people": export["zoom_people"], "listed": export["listed"], "built": export["built"]}
     try:
         store.write_json(folder / "live.json", live)
     except OSError as e:
@@ -2257,10 +2350,20 @@ def run_test_email(config: str, to: str | None) -> int:
     return 0
 
 
+def saved_choices(data: Path, seminar: str) -> dict:
+    """What was decided on the web page. A damaged file is said and left alone; one that can't be read raises."""
+    try:
+        return attendance.read_choices(data, seminar)
+    except attendance.Damaged as e:
+        print(f"saved choices not used, {e} is damaged", file=sys.stderr)
+        return attendance.no_choices()
+
+
 def run_final(raw_dir: Path, since: datetime, out_dir: Path, email: bool, config: str,
               to: str | None = None, no_email: bool = False, roster=None, *, seminar: str, tz: timezone = IST) -> int:
     export: dict = {}
-    page = build(raw_dir, since, final=True, export=export, roster=roster, seminar=seminar, tz=tz)
+    page = build(raw_dir, since, final=True, export=export, roster=roster, seminar=seminar, tz=tz,
+                 choices=saved_choices(raw_dir.parent.parent, seminar))
     out_dir.mkdir(parents=True, exist_ok=True)
     now = _now().astimezone(tz)
     report = out_dir / "report.html"
@@ -2359,7 +2462,8 @@ def _run(argv=None) -> int:
             traceback.print_exc()
         try:
             export: dict = {}
-            page = build(raw_dir, since, export=export, roster=roster, seminar=seminar, tz=tz)
+            page = build(raw_dir, since, export=export, roster=roster, seminar=seminar, tz=tz,
+                         choices=saved_choices(data, seminar))
             out.write_text(page, encoding="utf-8")
             write_live(raw_dir, export, tz)
         except Exception:  # keep the live page alive through a bad read or a locked file

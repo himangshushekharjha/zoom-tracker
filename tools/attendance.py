@@ -252,7 +252,7 @@ def choices_path(root: Path, seminar: str) -> Path:
     return Path(root) / "rosters" / f"{store.seminar_slug(seminar)}.choices.json"
 
 
-def _empty() -> dict:
+def no_choices() -> dict:
     return {"guest": {}, "person": {}, "skip": [], "count": [], "aliased": {}}
 
 
@@ -262,11 +262,11 @@ def read_choices(root: Path, seminar: str) -> dict:
     try:
         text = store._retry(lambda: path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return _empty()
+        return no_choices()
     except UnicodeDecodeError:
         raise Damaged(path.name) from None
     try:
-        data = {**_empty(), **json.loads(text)}
+        data = {**no_choices(), **json.loads(text)}
         good = all(isinstance(data[k], list) and all(isinstance(n, str) for n in data[k])
                    for k in ("skip", "count")) and all(
             isinstance(data[k], dict) and all(isinstance(v, str) for v in data[k].values())
@@ -311,7 +311,7 @@ def choose(root: Path, seminar: str, name: str, action: str, person: str | None 
             choices = read_choices(root, seminar)
         except Damaged:
             _set_aside(choices_path(root, seminar))
-            choices = _empty()
+            choices = no_choices()
         added = None
         if action == "skip":
             if name not in choices["skip"]:

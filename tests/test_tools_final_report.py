@@ -212,7 +212,7 @@ def test_no_roster_final_page_excludes_team(raw_sym):
     page = ld.build(raw_sym, SINCE, final=True, export=export, seminar="Other Seminar")
     text = page_text(page)
     n = nums(page)
-    assert n["att"] == 5 and n["spoke"] == 1  # everyone who joined counts; Zed spoke, Vikrant's talk is the team's
+    assert (n["att"], n["team"], n["zoom"], n["spoke"]) == (2, 3, 5, 1)  # Zed spoke, Vikrant's talk is the team's
     assert "Team · 3" in text
     team = text[text.index("Team · 3"):]
     assert "Leader: Vikrant" in team and "Staff: Kalpana Rao" in team and "Assisting group: Sujatha A" in team
@@ -309,9 +309,10 @@ def test_attendance_counts_team_not_on_roster(tmp_path):
     st = {"present": 600, "speak": 0, "hand_n": 0, "pct": 0, "tags": []}
     order = [("^Lead One", st), ("%Host Two", st), ("#Comm Three", st), ("Ann", st)]
     gm = ld.group_model(r, order, {}, ld.chat_key)
-    t = ld.final_numbers(ld.merge_people(order, gm, r), gm, 600, None, str)["tiles"][0]
-    assert (t["label"], t["value"], t["unit"]) == ("Attended", "4", "people")
-    assert t["ctx"].startswith("1 of 2 on the class list")
+    tiles = ld.final_numbers(ld.merge_people(order, gm, r), gm, 600, None, str)["tiles"]
+    assert [(t["label"], t["value"]) for t in tiles[:5]] == [
+        ("Attended", "1"), ("Not joined", "1"), ("Guests", "0"), ("Hosts and helpers", "3"), ("In Zoom", "4")]
+    assert tiles[0]["ctx"].startswith("1 of 2 on the class list")
 
 
 def test_star_is_not_a_role_but_roster_leader_is(tmp_path):
@@ -356,20 +357,22 @@ def tagged(page):
 def test_filter_numbers_final_and_rows_agree(raw, roster):
     page = ld.build(raw, SINCE, final=True, export={}, roster=roster, seminar="Demo Seminar")
     n = nums(page)
-    assert list(n) == ["att", "spoke", "left", "late", "nj", "unans", "never"]
-    assert n == {"att": 5, "spoke": 1, "left": 0, "late": 0, "nj": 1, "unans": 1, "never": 2}
+    assert list(n) == ["att", "nj", "guest", "team", "unsorted", "zoom", "spoke", "left", "late", "unans", "never"]
+    assert n == {"att": 4, "nj": 1, "guest": 0, "team": 0, "unsorted": 1, "zoom": 5, "spoke": 1, "left": 0, "late": 0,
+                 "unans": 1, "never": 2}
     rows = tagged(page)
     for k, c in n.items():
         assert sum(1 for _, _, f in rows if k in f) == c, k
     labels = re.findall(r"data-f='\w+'><b>\d+</b><span>([^<]+)</span>", page)
-    assert labels == ["Attended", "Spoke", "Left early", "Joined late", "Not joined", "Hand not answered", "Camera never on"]
+    assert labels == ["Attended", "Not joined", "Guests", "Hosts and helpers", "Not sorted", "In Zoom", "Spoke",
+                      "Left early", "Joined late", "Hand not answered", "Camera never on"]
     assert len(rows) == 6 and page.count("tr class=main") == 5 and page.count("tr class=pn") == 1
 
 
 def test_filter_numbers_live_and_rows_agree(raw, roster):
     live = ld.build(raw, SINCE, roster=roster, seminar="Demo Seminar")
     n = nums(live)
-    assert list(n) == ["in", "spoke", "left", "nj", "hands", "camoff"]
+    assert list(n) == ["in", "att", "nj", "guest", "team", "unsorted", "spoke", "left", "hands", "camoff"]
     rows = tagged(live)
     for k, c in n.items():
         assert sum(1 for _, _, f in rows if k in f) == c, k
@@ -416,13 +419,14 @@ def test_group_chips_and_group_column_with_roster(raw, roster):
 def _p(name, kind="participant", **kw):
     base = dict(key=("r", name), name=name, roster=name, kind=kind, staff=kind in ("host", "leader"), glabel="Group 1", gnum=1,
                 gsort=(1, 0), zoom=[name], joined=True, present=3600.0, pct=50.0, talk=0.0, hands=0,
-                first=T0, last=T0 + timedelta(minutes=60), tags=set(), primary=name, spans=[])
+                first=T0, last=T0 + timedelta(minutes=60), tags=set(), primary=name, spans=[], cat="attended", stats={})
     base.update(kw)
     return base
 
 
 def _gm(*blocks):
-    return dict(blocks=[dict(kind=k, group=g, label=lbl, communicator=c, rows=rows, joined=sum(1 for r in rows if r["joined"]),
+    away = [r["name"] for _, _, _, _, rows in blocks for r in rows if not r["joined"]]
+    return dict(found=ld.attendance.Attendance([], away, [], [], [], []), blocks=[dict(kind=k, group=g, label=lbl, communicator=c, rows=rows, joined=sum(1 for r in rows if r["joined"]),
                              total=len(rows)) for k, g, lbl, c, rows in blocks], unmatched=[])
 
 
@@ -575,7 +579,7 @@ def test_pronouns_in_a_name_keep_the_listed_group_and_symbol(tmp_path):
              seminar="Demo Seminar")
     head = export["people_header"]
     rows = {r[0]: r for r in export["people"]}
-    assert rows["Ann Smith (she/her)"][head.index("group")] == "3"
+    assert rows["Ann Smith"][head.index("group")] == "3"
     assert {p["name"]: p["kind"] for p in export["zoom_people"]}["% Bo Lee he/him"] == "host"
 
 
