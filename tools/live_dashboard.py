@@ -30,8 +30,8 @@ HAND_GAP_S = 10.0       # s: a raised hand missing from one read for this long i
 ANSWER_S = 120.0        # s: a hand is answered if its owner speaks by then; unanswered once up this long
 
 
-from rawnames import (ROLE_RE, STATUS_RE, host_row, meeting_only, meeting_rows, not_recorded, parse_rooms,  # noqa: E402,F401
-                      person, read_complete)
+from rawnames import (GAP_OVER, ROLE_RE, STATUS_RE, good_read, host_row, meeting_only, meeting_rows,  # noqa: E402,F401
+                      not_recorded, parse_rooms, person, read_complete)
 import attendance  # noqa: E402
 import roster as rostermod  # noqa: E402
 import session_store as store  # noqa: E402
@@ -136,10 +136,25 @@ def load(path: Path, since: datetime):
     return out
 
 
+def session_times(raw_dir: Path) -> dict:
+    """started, ended and slept from the session.json beside the recording; {} without one."""
+    try:
+        data = json.loads((raw_dir / "session.json").read_text(encoding="utf-8"))
+        times = {k: datetime.fromisoformat(data[k]) for k in ("started", "ended") if data.get(k)}
+        return {**times, "slept": data.get("slept")}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
 def slots(records, cap):
+    """(record, the seconds it speaks for). A read before a gap speaks only for its own minute, so that time not
+    recorded isn't counted as present."""
     for i, r in enumerate(records):
-        nxt = records[i + 1]["_ts"] if i + 1 < len(records) else r["_ts"] + timedelta(seconds=min(cap, 60))
-        yield r, min((nxt - r["_ts"]).total_seconds(), cap)
+        nxt = records[i + 1]["_ts"] if i + 1 < len(records) else None
+        if nxt is None or (nxt - r["_ts"]).total_seconds() > GAP_OVER:
+            yield r, min(cap, 60)
+        else:
+            yield r, min((nxt - r["_ts"]).total_seconds(), cap)
 
 
 def room_label(name: str) -> str:
@@ -872,13 +887,17 @@ def _union_spans(spans, bridge=BRIDGE_S):
     return out
 
 
-def count_gaps(spans, breakout, slack_s=120.0) -> int:
-    """Times a person dropped out and came back, ignoring gaps that overlap the breakout window."""
+def count_gaps(spans, breakout, slack_s=120.0, not_read=()) -> int:
+    """Times a person dropped out and came back, ignoring gaps that overlap the breakout window or a time that
+    wasn't recorded."""
     u = _union_spans(spans)
     n = 0
     for (_, a_end), (b_start, _) in zip(u, u[1:]):
         if breakout and a_end < breakout[1] + timedelta(seconds=slack_s) \
                 and b_start > breakout[0] - timedelta(seconds=slack_s):
+            continue
+        if any(a_end < b + timedelta(seconds=slack_s) and b_start > a - timedelta(seconds=slack_s)
+               for a, b in not_read):
             continue
         n += 1
     return n
@@ -887,7 +906,8 @@ def count_gaps(spans, breakout, slack_s=120.0) -> int:
 JL_CHIPS = (("all", "All"), ("early", "Left early"), ("late", "Joined late"), ("inout", "In and out"))
 
 
-def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of, fmt_t, grace_s=180.0) -> dict:
+def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of, fmt_t, grace_s=180.0,
+               not_read=()) -> dict:
     """The 'Joins & leaves' model from merged people: rows with status early | late | inout | stay | in, chip counts
     and the default chip. last_seen(person) = latest sighting in the main list or a breakout room; end = last complete
     list read of the session. Left early = last seen more than grace_s before `end`."""
@@ -896,7 +916,7 @@ def join_leave(people, since, breakout, in_now, final, last_seen, end, group_of,
     for p in people:
         if not p["joined"] or not p["first"] or not p["last"]:
             continue
-        gaps = count_gaps(p.get("spans", []), breakout)
+        gaps = count_gaps(p.get("spans", []), breakout, not_read=not_read)
         seen = max(p["last"], last_seen(p) or p["last"])
         after = room = False
         # the session ended (or the page was built) while breakout rooms were still open: people who vanished when
@@ -1463,7 +1483,7 @@ def _people_html(fm) -> str:
 def _more_html(fm) -> str:
     legend = "<span><i style='width:12px;height:3px;background:var(--accent)'></i>In the main room</span>"
     if fm["breakout"]:
-        legend += "<span><i style='width:12px;height:10px;background:var(--band)'></i>Breakout rooms (not tracked)</span>"
+        legend += "<span><i style='width:12px;height:10px;background:var(--band)'></i>Breakout rooms</span>"
     items = [f"<details id=m-chart><summary>Attendance chart</summary><div class=bd><div class=lg>{legend}</div>"
              f"{fm['svg']}</div></details>"]
     team = fm["team"]
@@ -1473,8 +1493,7 @@ def _more_html(fm) -> str:
     lines = "".join(f"<div><b>{lbl}:</b> {_esc(', '.join(v))}</div>" for lbl, v in groups if v)
     items.append(f"<details id=m-team><summary>Team <span>· {n_team}</span></summary>"
                  f"<div class=bd>{lines or 'Nobody'}</div></details>")
-    how = ("Read from Zoom's participant list every few seconds. Speaking = Zoom's active-speaker label (±3 s). "
-           "Breakout rooms are not tracked.")
+    how = "Read from Zoom's participant list every few seconds. Speaking = Zoom's active-speaker label (±3 s)."
     body = [f"<div>{how}</div>", f"<div>{_esc(SYMBOL_RULE)}</div>"]
     if fm.get("groups_note"):
         body.append(f"<div>{_esc(fm['groups_note'])}</div>")
@@ -1499,6 +1518,8 @@ def final_page(fm, live=False) -> str:
         for k, lbl, n, warn in fm["nums"])
     notes = "".join(f"<li>{_esc(n)}</li>" for n in fm.get("notes", ()))
     notes = f"<section class=card id=notes><h2>Notes</h2><ul>{notes}</ul></section>" if notes else ""
+    gaps = "".join(f"<p><b>{_esc(n)}</b></p>" for n in fm.get("not_recorded", ()))
+    gaps = f"<section class=card id=gaps>{gaps}</section>" if gaps else ""
     chips = "".join(f"<button type=button class=gc data-g='{_esc(k)}' title='{_esc(t)}'>{_esc(txt)}</button>"
                     for k, txt, t in fm["gchips"])
     if live:
@@ -1507,13 +1528,13 @@ def final_page(fm, live=False) -> str:
         acts = (f"<div class=acts><div class='hp {_esc(pill[0])}' id=health>{_esc(pill[1])}<small>{_esc(lr)}</small></div>"
                 "<button id=xl type=button>Download Excel</button>"
                 "<button id=snap type=button title='Save this page as an HTML file'>Download HTML</button></div>")
-        foot = f"Updated {_esc(fm['gen'])} {_esc(fm['tz'])} from data/raw/{_esc(fm['folder'])}"
+        foot = f"Updated {_esc(fm['gen'])} {_esc(fm['tz'])}"
         js = LIVE_HEAD + XL_JS + FINAL_JS + SNAP_JS + LIVE_JS
     else:
         kind, name = "Seminar report", f"Seminar report {fm['date']}"
         acts = ("<div class=acts><button id=xl type=button>Download Excel</button>"
                 "<button id=snap type=button title='Save this page as an HTML file'>Download HTML</button></div>")
-        foot = f"Built {_esc(fm['built'])} {_esc(fm['tz'])} from data/raw/{_esc(fm['folder'])}"
+        foot = f"Built {_esc(fm['built'])} {_esc(fm['tz'])}"
         js = LIVE_HEAD + XL_JS + FINAL_JS + SNAP_JS
         if fm.get("email_safe"):  # no embedded workbook, no Blob downloads: mail filters flag that as HTML smuggling
             acts, js = "", FINAL_JS
@@ -1522,7 +1543,7 @@ def final_page(fm, live=False) -> str:
             f"<style>{FINAL_CSS}</style></head><body><div class=page>"
             f"<header class=hd><div><div class=k>{_esc(fm['seminar'])} · {kind}</div><h1>{_esc(fm['date_long'])}</h1>"
             f"<div class=s>{_esc(fm['sub'])}</div></div>{acts}</header>"
-            f"<section class=nums id=nums aria-label='Filters'>{nums}</section>{notes}"
+            f"{gaps}<section class=nums id=nums aria-label='Filters'>{nums}</section>{notes}"
             + (f"<section class=gcs id=gcs aria-label='Groups'>{chips}</section>" if chips else "")
             + f"{_people_html(fm)}{_more_html(fm)}<div class=ft>{foot}</div></div>"
             + ("" if fm.get("email_safe") else f"<script type=\"application/octet-stream\" id=xlsx>{fm['xlsx_b64']}</script>")
@@ -1540,8 +1561,13 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     panel_all = [meeting_only(r) for r in panel_all]
     tiles_all = load(raw_dir / "tiles.jsonl", everything)
     rooms_all = load(raw_dir / "rooms.jsonl", everything)
-    # "joined late" is measured from when recording began, if that was after `since`
-    rec_start = min((r["_ts"] for r in panel_all if r["_ts"] >= since), default=since)
+    # what wasn't recorded: between good reads, and from the Start to the first and from the last to the Stop
+    meta = session_times(raw_dir)
+    started = max(since, meta["started"]) if meta.get("started") else None
+    rec_gaps, not_recorded_lines = not_recorded([r for r in panel_all if r["_ts"] >= since], started, meta.get("ended"),
+                                            meta.get("slept"), tz)
+    # "joined late" is measured from when the list was first read, if that was after `since`
+    rec_start = min((r["_ts"] for r in panel_all if r["_ts"] >= since and good_read(r)), default=since)
     late_base = max(since, rec_start)
     rooms_reads = [(r["_ts"], record_rooms(r)) for r in rooms_all]
     rooms_reads = [(t, rm) for t, rm in rooms_reads if rm]
@@ -2153,7 +2179,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         return max((room_last[k] for k in [chat_key(z) for z in p["zoom"]] + [chat_key(p["name"])] if k in room_last),
                    default=None)
 
-    jl = join_leave(people, late_base, breakout, in_now, final, last_seen, last_full_ts, group_text, fmt_t)
+    jl = join_leave(people, late_base, breakout, in_now, final, last_seen, last_full_ts, group_text, fmt_t,
+                    not_read=rec_gaps)
 
     rows = table_rows(people, gm, jl, in_now, final, {k: w for k, (_, w) in waits.items()}, cam_now_p,
                       lambda q: details(q["primary"], q["stats"], q["zoom"]), fmt_t, found)
@@ -2175,8 +2202,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                       key=str.casefold)
             for k in ("leader", "host", "communicator", "assistant")}
     fm = dict(
-        seminar=seminar, team=team, notes=attendance.notes(found),
-        date=date_txt, date_long=date_long(since.astimezone(tz).date()), tz=tz_name, folder=raw_dir.name,
+        seminar=seminar, team=team, notes=attendance.notes(found), not_recorded=not_recorded_lines,
+        date=date_txt, date_long=date_long(since.astimezone(tz).date()), tz=tz_name,
         sub=(f"{fmt_t(since)} – {fmt_t(last_ts)} {tz_name}" if final
              else f"since {fmt_t(since)} · updated {gen} {tz_name}")
             + (f" · breakout rooms from {fmt_t(breakout[0])}" if breakout else ""),
@@ -2212,7 +2239,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                              cell("; ".join(f"{k} x{v}" for k, v in sorted(s["react"].items(), key=lambda kv: (-kv[1], kv[0])))),
                              p["messages"], cell(p["rooms"]), COUNTED_AS.get(p["cat"], ""), cell("; ".join(p["zoom"]))]
                             + ([cell(v) for v in group_cols(gm, p["primary"])] if gm else []))
-        export["here_now"] = len(in_now)
+        export["here_now"] = len(in_now) if full else None  # never read is not nobody
+        export["not_recorded"] = not_recorded_lines
         export["listed"] = None
         if gm:
             came = len(found.attended)
@@ -2272,7 +2300,8 @@ def write_csv(path: Path, header, rows) -> None:
 def write_live(folder: Path, export: dict, tz: timezone) -> None:
     """Write <folder>/live.json from a build() export. A failure (a reader may hold the file) only warns."""
     live = {"updated": datetime.now(tz).isoformat(timespec="seconds"), "here_now": export["here_now"],
-            "zoom_people": export["zoom_people"], "listed": export["listed"], "built": export["built"]}
+            "zoom_people": export["zoom_people"], "listed": export["listed"], "built": export["built"],
+            "not_recorded": export["not_recorded"]}
     try:
         store.write_json(folder / "live.json", live)
     except OSError as e:

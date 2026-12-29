@@ -554,7 +554,7 @@ def test_run_final_names_files_in_the_session_zone(raw, tmp_path, monkeypatch):
 def test_footer_names_the_session_folder(tmp_path, raw, final):
     folder = raw.rename(tmp_path / "2026-11-04-1945-demo-seminar")
     page = ld.build(folder, SINCE, final=final, seminar="Demo Seminar")
-    assert "from data/raw/2026-11-04-1945-demo-seminar</div>" in page
+    assert "data/raw" not in page
     assert str(tmp_path) not in page
 
 

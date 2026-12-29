@@ -71,7 +71,7 @@ def test_live_json_lists_people_and_reloads_class_list(data, monkeypatch, capsys
     before = datetime.now(timezone.utc) - timedelta(seconds=1)
     first, second = two_refreshes(data, monkeypatch, lambda: roster.write_text(
         HEAD + "1,Ann,Ann,communicator,,yes\n", encoding="utf-8"))
-    assert set(first) == {"updated", "here_now", "zoom_people", "listed", "built"}
+    assert set(first) == {"updated", "here_now", "zoom_people", "listed", "built", "not_recorded"}
     assert first["listed"] == {"joined": 1, "total": 1}
     assert datetime.fromisoformat(first["updated"]) >= before
     assert first["here_now"] == 2
@@ -142,7 +142,7 @@ def test_session_runs_use_the_sessions_time_zone(tmp_path, extra, page):
     html = (tmp_path / page.format(sid)).read_text(encoding="utf-8")
     text = " ".join(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style).*?</(script|style)>", " ", html, flags=re.S)).split())
     assert "UTC+01:00" in text and not re.search(r"\bIST\b", text)
-    assert "15:15" in text and f"data/raw/{sid}" in text
+    assert "15:15" in text and sid not in text
 
 
 def test_live_json_says_when_each_name_was_last_seen(data):
