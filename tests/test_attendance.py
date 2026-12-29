@@ -367,3 +367,22 @@ def test_exact_and_guest_names_need_no_fuzzy_matching(tmp_path, monkeypatch):
     found = rostermod.match_detail(roster(tmp_path), ["Asha Rao", "Kumar Ravi", "MeenaIyer", "Some Guest / Ann"])
     assert found == {"Asha Rao": ("Asha Rao", 1.0, "exact"), "Kumar Ravi": ("Ravi Kumar", 1.0, "fuzzy"),
                      "MeenaIyer": ("Meena Iyer", 1.0, "fuzzy")}
+
+
+def test_an_accepted_guest_is_not_lost_to_a_near_match(tmp_path):
+    """Only an exact name (or alias) is "on the class list"; "Ravi Kumar S" just looks like Ravi Kumar."""
+    save_list(tmp_path, *CLASS)
+    assert now(tmp_path, people("Ravi Kumar S")).attended == ["Ravi Kumar"]
+    choose(tmp_path, SEMINAR, "Ravi Kumar S / Asha", "guest")
+    a = now(tmp_path, people("Ravi Kumar S"))
+    assert a.attended == [] and a.guests == ["Ravi Kumar S"] and "Ravi Kumar" in a.not_joined
+
+
+def test_nobody_is_in_two_lists(tmp_path):
+    save_list(tmp_path, *CLASS)
+    choose(tmp_path, SEMINAR, "AR phone", "person", "Asha Rao")
+    choose(tmp_path, SEMINAR, "AR phone", "skip")
+    a = now(tmp_path, people("AR phone"))
+    assert a.skipped == ["Asha Rao"] and "Asha Rao" not in a.not_joined + a.attended
+    a = now(tmp_path, people("AR phone", "Asha Rao"))  # the other device counts
+    assert a.attended == ["Asha Rao"] and a.skipped == [] and "Asha Rao" not in a.not_joined

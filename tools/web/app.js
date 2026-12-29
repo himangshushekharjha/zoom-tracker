@@ -511,7 +511,7 @@ const panels = {};
 function panelFor(id) {
   if (panels[id]) return panels[id];
   const p = {id, seminar: '', data: null, asked: 0, fetchedFor: null, loadError: '', error: '',
-    busy: false, loading: false, chose: false, copied: '', manual: false};
+    queue: Promise.resolve(), pending: new Set(), loading: false, chose: false, copied: '', manual: false};
   p.node = make('div', 'attendance');
   p.node.tabIndex = -1;
   p.node.setAttribute('role', 'group');
@@ -580,10 +580,18 @@ function pollAttendance() {
   }
 }
 
-async function choose(p, choices) {
-  if (p.busy) return;  // not disabled buttons: the focus would be lost
-  p.busy = true;
-  p.error = '';
+// One after another, so that a click made while another is being saved isn't lost. Buttons stay enabled: a
+// disabled one loses the focus.
+function choose(p, choices) {
+  const asked = JSON.stringify(choices);
+  if (p.pending.has(asked)) return;  // a double click would undo twice
+  if (!p.pending.size) p.error = '';
+  p.pending.add(asked);
+  render();
+  p.queue = p.queue.then(() => sendChoices(p, choices)).finally(() => { p.pending.delete(asked); render(); });
+}
+
+async function sendChoices(p, choices) {
   try {
     for (const choice of choices) {
       await post('/api/choice', {seminar: p.seminar, ...choice});
@@ -592,7 +600,6 @@ async function choose(p, choices) {
   } catch (e) {
     p.error = e.message;
   }
-  p.busy = false;
   for (const other of Object.values(panels)) other.fetchedFor = null;  // choices hold for every session of a seminar
   p.fetchedFor = p.node.closest('#past') ? (ui.sessions.find((s) => s.id === p.id) || {}).state : null;
   await loadAttendance(p);
@@ -743,7 +750,7 @@ function renderAttendance(p, seminar, recording) {
     if (p.copiedText !== undefined && document.activeElement !== p.area) { p.copied = ''; p.manual = false; }
     p.copiedText = data.text;
   }
-  note(p.status, p.copied);
+  note(p.status, p.pending.size ? 'Saving…' : p.copied);
   if (p.manual) text(p.area, data.text);  // unchanged text keeps its selection
   p.area.hidden = !p.manual;
   note(p.problem, p.error || (data ? p.loadError : ''));

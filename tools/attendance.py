@@ -98,7 +98,7 @@ def _suggest(roster, name: str, attended: set) -> list:
 def summarise(zoom_people: list[dict], roster: rostermod.Roster | None, choices: dict) -> Attendance:
     people = _joined(zoom_people)
     listed = roster.people if roster else {}
-    matches = rostermod.match(roster, [p["name"] for p in people]) if roster else {}
+    matches = rostermod.match_detail(roster, [p["name"] for p in people]) if roster else {}
     skip = set(choices["skip"])
     skip_keys = {_key(s) for s in skip}
     under, label = _guests(choices)
@@ -107,8 +107,10 @@ def summarise(zoom_people: list[dict], roster: rostermod.Roster | None, choices:
     for p in people:
         name = p["name"]
         chosen = choices["person"].get(name)
-        match = chosen if chosen in listed else matches.get(name)
         key = _key(name)
+        match, score, _ = (chosen, 1.0, "") if chosen in listed else matches.get(name, (None, 0.0, ""))
+        if score < 1.0 and key in under:  # an accepted guest who only looks like someone on the list
+            match = None
         if name in skip or (match in skip if match else key in skip_keys):
             skipped.add(match or _shown(name))
         elif match:
@@ -123,10 +125,11 @@ def summarise(zoom_people: list[dict], roster: rostermod.Roster | None, choices:
         else:
             unknown.append(name)
 
+    skipped = (skipped | (skip & set(listed))) - set(attended.values())  # one device skipped, another counted
     return Attendance(
         attended=_by_name(attended.values()),
-        not_joined=_by_name(n for n in listed if n not in attended and n not in skip),
-        skipped=_by_name(skipped | (skip & set(listed))),
+        not_joined=_by_name(n for n in listed if n not in attended and n not in skipped),
+        skipped=_by_name(skipped),
         guests=_by_name(_shown(spellings.get(root) or label[root]) for root, spellings in guests.items()),
         team=_by_name(team),
         unknown=[{"name": n, "suggest": _suggest(roster, n, set(attended)) if roster else [],
