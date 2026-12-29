@@ -5,7 +5,6 @@ again through session.json. `root` is the data folder.
 """
 from __future__ import annotations
 
-import csv
 import json
 import subprocess
 import sys
@@ -16,7 +15,6 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
-import roster as rostermod  # noqa: E402
 import session  # noqa: E402
 import session_store as store  # noqa: E402
 from session_store import Session  # noqa: E402
@@ -108,45 +106,20 @@ def health(session_dir: Path, started: datetime, now: datetime) -> dict:
     return {"last_good": good[1]["ts"] if good else None, "alert": alert, "tip": tip}
 
 
-_lists: dict[Path, tuple] = {}  # class list -> (its mtime, the roster, {zoom name: name on it or None})
-_lists_lock = threading.Lock()
-
-
-def _on_list(path: Path, zoom_names) -> tuple[int, int] | None:
-    """(people on the class list who are among `zoom_names`, people on it); None without a usable list.
-    Fuzzy matching takes about 50 ms a name and `status` is asked every few seconds, so each name is matched once
-    (a name's match does not depend on the other names), and requests that overlap wait for it."""
-    with _lists_lock:
-        try:
-            changed = path.stat().st_mtime_ns
-            known = _lists.get(path)
-            if not known or known[0] != changed:
-                known = _lists[path] = (changed, rostermod.load_roster(path), {})
-        except (OSError, ValueError, csv.Error):
-            return None
-        _, listed, matches = known
-        if not listed:
-            return None
-        for name in zoom_names:
-            if name not in matches:
-                matches[name] = rostermod.match(listed, [name]).get(name)
-        return len({matches[n] for n in zoom_names} - {None}), len(listed.people)
-
-
-def _counts(root: Path, s: Session) -> dict:
-    """here_now, joined and not_joined from live.json. With a class list, joined and not_joined count the people
-    on it, matched as the dashboard does; without one, not_joined is unknown."""
+def _counts(root: Path, sid: str) -> dict:
+    """here_now, joined and not_joined from live.json. With a class list, joined and not_joined are the
+    dashboard's counts of the people on it; without one, joined counts Zoom names and not_joined is unknown."""
     try:
-        live = json.loads((store.raw_dir(root, s.id) / "live.json").read_text(encoding="utf-8"))
+        live = json.loads((store.raw_dir(root, sid) / "live.json").read_text(encoding="utf-8"))
         here = live["here_now"]
-        joined = [p["name"] for p in live["zoom_people"] if p["joined"]]
+        names = sum(1 for p in live["zoom_people"] if p["joined"])
     except (OSError, ValueError, KeyError, TypeError):
         return {"here_now": None, "joined": None, "not_joined": None}
-    on_list = _on_list(root / "rosters" / f"{store.seminar_slug(s.seminar)}.csv", joined)
-    if not on_list:
-        return {"here_now": here, "joined": len(joined), "not_joined": None}
-    found, total = on_list
-    return {"here_now": here, "joined": found, "not_joined": total - found}
+    try:
+        joined, total = live["listed"]["joined"], live["listed"]["total"]
+        return {"here_now": here, "joined": joined, "not_joined": total - joined}
+    except (KeyError, TypeError):  # no class list, or written before the counts were
+        return {"here_now": here, "joined": names, "not_joined": None}
 
 
 # ---- the recorder -----------------------------------------------------------------------------------
@@ -244,7 +217,17 @@ class Recorder:
         raise (Busy if proc and proc.returncode == 3 else RuntimeError)(said)
 
     def stop(self, sid: str) -> None:
+        """A command-line session watches <data>/STOP, not its own folder, so that is written too, but only for
+        the session being recorded: a late Stop on an old one must not end another. Page runners never read
+        <data>/STOP, and a command-line run removes a left-over one as it starts."""
         (store.raw_dir(self.root, sid) / "STOP").write_text("stop requested\n", encoding="utf-8")
+        try:
+            s = self._load(sid)
+            recording = s.state == "recording" and store.runner_alive(s)
+        except OSError:  # unreadable: Stop must not fail silently
+            recording = True
+        if recording:
+            (self.root / "STOP").write_text("stop requested\n", encoding="utf-8")
 
     def active(self) -> Session | None:
         """The session being recorded or finished. OSError if a session cannot be read: it may be that one."""
@@ -323,5 +306,5 @@ class Recorder:
             last = _tail(folder / "panel.jsonl").newest
             end = last[0] if not running and last else now
         return {"id": s.id, "seminar": s.seminar, "state": "finishing" if building else s.state,
-                "elapsed_s": max(0, int((end - started).total_seconds())), **_counts(self.root, s),
+                "elapsed_s": max(0, int((end - started).total_seconds())), **_counts(self.root, sid),
                 "last_good": watched["last_good"], "alert": alert, "tip": tip, "until": s.until}

@@ -71,7 +71,8 @@ def test_live_json_lists_people_and_reloads_class_list(data, monkeypatch, capsys
     before = datetime.now(timezone.utc) - timedelta(seconds=1)
     first, second = two_refreshes(data, monkeypatch, lambda: roster.write_text(
         HEAD + "1,Ann,Ann,communicator,,yes\n", encoding="utf-8"))
-    assert set(first) == {"updated", "here_now", "zoom_people"}
+    assert set(first) == {"updated", "here_now", "zoom_people", "listed"}
+    assert first["listed"] == {"joined": 1, "total": 1}
     assert datetime.fromisoformat(first["updated"]) >= before
     assert first["here_now"] == 2
     assert kinds(first) == {"Ann": (True, "participant"), "Bob": (True, "participant"), GUEST: (True, "participant")}
@@ -119,6 +120,7 @@ def test_final_report_writes_live_json_in_the_report_folder(data):
     assert run(data, "--final", "--no-email") == 0
     live = read(data / "reports" / DATE)
     assert live["here_now"] == 2 and len(live["zoom_people"]) == 3
+    assert live["listed"] == {"joined": 1, "total": 1}
     assert not (data / "raw" / DATE / "live.json").exists()
 
 

@@ -1445,8 +1445,8 @@ def final_page(fm, live=False) -> str:
 def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | None = None, roster=None,
           *, seminar: str, tz: timezone = IST) -> str:
     """Render the page, with every time shown in `tz`. final=True: no auto-reload, health pill "Final". If `export`
-    is a dict it is filled with the tabular model: people (header+rows), chat, events, summary_html, plus here_now
-    and zoom_people for live.json."""
+    is a dict it is filled with the tabular model: people (header+rows), chat, events, summary_html, plus here_now,
+    zoom_people and listed (class-list counts) for live.json."""
     everything = datetime(2000, 1, 1, tzinfo=timezone.utc)
     panel_all = load(raw_dir / "panel.jsonl", everything)
     tiles_all = load(raw_dir / "tiles.jsonl", everything)
@@ -2111,6 +2111,10 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                            cell("; ".join(room_label(room) for room in sorted(room_spans.get(chat_key(name), {}))))]
                           + ([cell(v) for v in group_cols(gm, name)] if gm else []))
         export["here_now"] = len(in_now)
+        export["listed"] = None
+        if gm:  # class-list people only: breakout rooms also put others into the group blocks
+            export["listed"] = {"joined": sum(1 for n, _, joined, _ in roster_people(gm)
+                                              if joined and n in roster.people), "total": len(roster.people)}
         export["zoom_people"] = [{"name": z, "joined": s["present"] > 0 or s["speak"] > 0, "kind": kinds[z]}
                                  for z, s in order]
         export["people_header"] = ["name", "devices", "first_seen", "last_seen", "present_min", "camera_min",
@@ -2165,7 +2169,7 @@ def write_csv(path: Path, header, rows) -> None:
 def write_live(folder: Path, export: dict, tz: timezone) -> None:
     """Write <folder>/live.json from a build() export. A failure (a reader may hold the file) only warns."""
     live = {"updated": datetime.now(tz).isoformat(timespec="seconds"), "here_now": export["here_now"],
-            "zoom_people": export["zoom_people"]}
+            "zoom_people": export["zoom_people"], "listed": export["listed"]}
     try:
         store.write_json(folder / "live.json", live)
     except OSError as e:

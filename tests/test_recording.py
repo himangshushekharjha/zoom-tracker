@@ -375,7 +375,13 @@ def test_breakout_tip(tmp_path, latest, rooms, tip):
     assert recording.health(tmp_path, NOW - timedelta(hours=1), NOW)["tip"] == tip
 
 
-def test_counts_come_from_live_json_and_the_class_list(data, recorders, monkeypatch):
+@pytest.mark.parametrize("listed,joined,not_joined", [
+    ({"joined": 1, "total": 3}, 1, 2),
+    (None, 3, None),                                         # no class list: the Zoom names that joined
+    ("absent", 3, None),                                     # an older live.json
+    ({"joined": 1}, 3, None),
+])
+def test_counts_come_from_live_json(data, recorders, listed, joined, not_joined):
     s = make_session(data, runner="alive")
     rec = recorders()
 
@@ -383,37 +389,82 @@ def test_counts_come_from_live_json_and_the_class_list(data, recorders, monkeypa
         got = rec.status(s.id, datetime.now(timezone.utc))
         return got["here_now"], got["joined"], got["not_joined"]
 
-    live = store.raw_dir(data, s.id) / "live.json"
     assert counts() == (None, None, None)
-    people = [{"name": n, "joined": j, "kind": "participant"}
-              for n, j in (("Asha Rao", True), ("Asha Rao iPad", True), ("Zed Demo", True), ("Bob Demo", False))]
-    live.write_text(json.dumps({"here_now": 3, "zoom_people": people}), encoding="utf-8")
-    assert counts() == (3, 3, None)                          # no class list
-    (data / "rosters").mkdir()
-    (data / "rosters" / "demo-seminar.csv").write_text(
-        "group,communicator,name,role,aliases,listed\n"
-        "1,Cara,Asha Rao,member,Asha Rao iPad,yes\n1,Cara,Bob Demo,member,,yes\n1,Cara,Cy Demo,member,,yes\n",
-        encoding="utf-8")
-    assert counts() == (3, 1, 2)                             # two devices are one person
-    matched, real = [], recording.rostermod.match
-    monkeypatch.setattr(recording.rostermod, "match", lambda ros, names: matched.extend(names) or real(ros, names))
-    assert counts() == (3, 1, 2) and matched == []           # asked every few seconds: each name matched once
+    live = {"here_now": 3, "zoom_people": [{"name": n, "joined": j, "kind": "participant"}
+                                           for n, j in (("Asha", True), ("Ben", True), ("Cy", True), ("Di", False))]}
+    if listed != "absent":
+        live["listed"] = listed
+    (store.raw_dir(data, s.id) / "live.json").write_text(json.dumps(live), encoding="utf-8")
+    assert counts() == (3, joined, not_joined)
 
 
-def test_requests_that_overlap_match_each_name_once(tmp_path, monkeypatch):
-    path = tmp_path / "list.csv"
-    path.write_text("group,communicator,name,role,aliases,listed\n1,Cara,Asha Rao,member,,yes\n", encoding="utf-8")
-    matched, real = [], recording.rostermod.match
+# ---- Stop, and sessions started from the command line -------------------------------------------------
 
-    def slow(listed, names):
-        matched.extend(names)
-        time.sleep(0.2)
-        return real(listed, names)
+@pytest.fixture
+def command_line(tools, data, recorders):
+    """Start session.py as a person would: its STOP file is <data>/STOP."""
+    started = []
 
-    monkeypatch.setattr(recording.rostermod, "match", slow)
-    threads = [threading.Thread(target=recording._on_list, args=(path, ["Asha Rao"])) for _ in range(3)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=10)
-    assert matched == ["Asha Rao"]
+    def start(seminar="Terminal Seminar"):
+        with open(data / "terminal.log", "a") as log:
+            proc = subprocess.Popen([sys.executable, str(tools / "session.py"), "--data", str(data), "--seminar",
+                                     seminar, "--no-share", "--no-email"], stdout=log, stderr=subprocess.STDOUT)
+        started.append(proc)
+
+        def claimed():
+            return next((s for s in store.list_sessions(data) if s.seminar == seminar and s.runner_pid), None)
+
+        return wait_until(claimed)
+
+    yield start
+    for proc in started:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+
+
+def still_recording(rec, data, sid):
+    time.sleep(2.5)                                          # the runner looks for STOP every second
+    return state(data, sid) == "recording" and rec.active().id == sid
+
+
+def test_stop_ends_a_command_line_session(data, recorders, command_line):
+    rec = recorders()
+    s = command_line()
+    assert rec.active().id == s.id
+    rec.stop(s.id)
+    wait_until(lambda: state(data, s.id) == "done")
+
+
+@pytest.mark.parametrize("later", ["page", "command line"])
+def test_a_left_over_stop_does_not_stop_the_next_session(data, recorders, command_line, later):
+    rec = recorders()
+    first = rec.start("Demo Seminar", None)
+    rec.stop(first.id)
+    wait_until(lambda: not store.runner_alive(store.load(data, first.id)))
+    assert (data / "STOP").exists()                          # the page's runner does not use it up
+    s = rec.start("Next Seminar", None) if later == "page" else command_line()
+    assert still_recording(rec, data, s.id)
+
+
+def test_stop_on_an_old_session_leaves_the_running_one_alone(data, recorders, command_line):
+    rec = recorders()
+    old = make_session(data, state="done")
+    s = command_line()
+    rec.stop(old.id)
+    assert not (data / "STOP").exists()
+    assert still_recording(rec, data, s.id)
+
+
+def test_stop_writes_both_files_when_the_session_cannot_be_read(data, recorders, monkeypatch):
+    s = make_session(data, runner="alive")
+    real = Path.read_text
+
+    def locked(self, *a, **kw):
+        if self.name == "session.json":
+            raise PermissionError("locked")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    recorders().stop(s.id)
+    assert (data / "STOP").exists() and (store.raw_dir(data, s.id) / "STOP").exists()

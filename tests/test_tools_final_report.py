@@ -577,3 +577,50 @@ def test_pronouns_in_a_name_keep_the_listed_group_and_symbol(tmp_path):
     rows = {r[0]: r for r in export["people"]}
     assert rows["Ann Smith (she/her)"][head.index("group")] == "3"
     assert {p["name"]: p["kind"] for p in export["zoom_people"]}["% Bo Lee he/him"] == "host"
+
+
+# ---- class-list counts for live.json ------------------------------------------------------------------
+def with_rooms(tmp_path, roster_rows, seen, rooms):
+    """build() of a session where `seen` are in the Participants list and then `rooms` are read."""
+    raw = tmp_path / "raw"
+    raw.mkdir(exist_ok=True)
+    items = [f"{n}, Video on, Audio muted" for n in seen]
+    jl(raw / "panel.jsonl", [{"ts": ts(i * 30), "status": "ok", "items": items, "expected": len(items)}
+                             for i in range(6)])
+    read = [{"room": room, "count": len(names), "members": [{"name": n, "joined": True} for n in names]}
+            for room, names in rooms.items()]
+    jl(raw / "rooms.jsonl", [{"ts": ts(60 + i * 30), "status": "ok", "rooms": read} for i in range(3)])
+    path = tmp_path / "r.csv"
+    path.write_text("group,communicator,name,role,aliases,listed\n" + roster_rows, encoding="utf-8")
+    export = {}
+    page = ld.build(raw, SINCE, final=True, export=export, roster=ld.rostermod.load_roster(path), seminar="Demo")
+    return export["listed"], page
+
+
+def test_listed_leaves_out_people_in_rooms_who_are_not_on_the_class_list(tmp_path):
+    listed, page = with_rooms(tmp_path, "1,Cara,Ann,member,,yes\n1,Cara,Bob,member,,yes\n", ["Ann", "Zed"],
+                              {"Group 1": ["Ann", "Zed"]})
+    assert listed == {"joined": 1, "total": 2}
+    assert listed["total"] - listed["joined"] == nums(page)["nj"]
+
+
+def test_listed_counts_a_person_in_two_groups_once(tmp_path):
+    rows = "1,Cara,Cara,communicator,,yes\n2,Cara,Cara,communicator,,yes\n1,Cara,Ann,member,,yes\n" \
+           "2,Cara,Bob,member,,yes\n"
+    listed, page = with_rooms(tmp_path, rows, ["Cara", "Ann"], {"Group 1": ["Cara", "Ann"], "Group 2": ["Cara"]})
+    assert listed == {"joined": 2, "total": 3}
+    assert nums(page)["nj"] == 1
+
+
+def test_listed_treats_a_person_seen_only_in_a_breakout_room_as_the_report_does(tmp_path):
+    """The report builds its people from the Participants list and video tiles, so it says "Not joined"."""
+    listed, page = with_rooms(tmp_path, "1,Cara,Ann,member,,yes\n1,Cara,Bob,member,,yes\n", ["Ann"],
+                              {"Group 1": ["Ann", "Bob"]})
+    assert nums(page)["nj"] == 1
+    assert listed == {"joined": 1, "total": 2}
+
+
+def test_listed_is_null_without_a_class_list(raw):
+    export = {}
+    ld.build(raw, SINCE, final=True, export=export, seminar="Demo")
+    assert export["listed"] is None
