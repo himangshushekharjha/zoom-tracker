@@ -121,13 +121,25 @@ def _seminar_names(app: "App", sessions: list) -> list:
     return list(found.values())
 
 
+def _active_status(app) -> dict | None:
+    active = app.recorder.active()
+    if not active:
+        return None
+    try:
+        return app.recorder.status(active.id, datetime.now(timezone.utc))
+    except ValueError:
+        if store.load(app.root, active.id):
+            raise
+        return None  # deleted since it was found
+
+
 def get_state(app, query, body):
     try:
-        active = app.recorder.active()
+        active = _active_status(app)
         sessions = session.readable_sessions(app.root)
         return {
             "zoom": app.checker.latest(),
-            "active": app.recorder.status(active.id, datetime.now(timezone.utc)) if active else None,
+            "active": active,
             "interrupted": [_summary(s, "interrupted") for s in app.recorder.interrupted()],
             "seminars": _seminar_names(app, sessions),
             "last_seminar": next((s.seminar for s in sessions if s.seminar.strip()), None),
@@ -144,6 +156,8 @@ def get_sessions(app, query, body):
         raise Refused(503, TRY_AGAIN, retry=True) from None
     found = []
     for s in sessions:
+        if not store.raw_dir(app.root, s.id).exists():  # deleted since it was listed
+            continue
         state = "finishing" if app.recorder.building(s.id) else "interrupted" if s.id in interrupted else s.state
         files = {kind: _report_file(app.root, s.id, kind) is not None for kind in ("html", "xlsx", "live")}
         found.append({**_summary(s, state), "files": files})
@@ -159,8 +173,14 @@ def _report_file(root: Path, sid: str, kind: str) -> Path | None:
         latest = reports / "report.html"  # rewritten by every build
         if latest.is_file():
             return latest
-    found = [p for p in reports.glob(f"report-*.{kind}") if not p.name.endswith("-email.html")]
-    return max(found, key=lambda p: (p.stat().st_mtime, p.name), default=None)
+    found = []
+    for p in reports.glob(f"report-*.{kind}"):
+        if not p.name.endswith("-email.html"):
+            try:
+                found.append((p.stat().st_mtime, p.name, p))
+            except FileNotFoundError:  # deleted since it was listed
+                pass
+    return max(found)[2] if found else None
 
 
 # ---- class lists --------------------------------------------------------------------------------------

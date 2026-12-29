@@ -245,7 +245,10 @@ class Recorder:
         """The session being recorded or finished. OSError if a session cannot be read: it may be that one."""
         now = datetime.now(timezone.utc)
         for s in session.readable_sessions(self.root):
-            s, running = self._current(s, now)
+            try:
+                s, running = self._current(s, now)
+            except ValueError:  # deleted since it was listed
+                continue
             if running and s.state in LIVE_STATES:
                 return s
         return None
@@ -257,7 +260,10 @@ class Recorder:
         for s in session.readable_sessions(self.root):
             if s.legacy or s.id in self._building:
                 continue
-            s, running = self._current(s, now)
+            try:
+                s, running = self._current(s, now)
+            except ValueError:  # deleted since it was listed
+                continue
             if not running and s.state in LIVE_STATES:
                 found.append(s)
         return found

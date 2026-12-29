@@ -17,6 +17,7 @@ import pytest
 from test_recording import RECORD_CHAT, RECORD_RAW, TOOLS, WAIT, make_session, state, wait_until
 import live_dashboard
 import recording
+import session
 import session_store as store
 import web_app
 
@@ -513,3 +514,35 @@ def test_error_does_not_leak_or_log_the_body(app, monkeypatch):
 def test_the_log_rotates(app):
     handler = app.server.log.handlers[0]
     assert (handler.maxBytes, handler.backupCount) == (1024 * 1024, 1)
+
+
+# ---- things that vanish between being listed and being read --------------------------------------------
+
+def test_a_session_deleted_while_it_is_listed_is_skipped(app, monkeypatch):
+    sid = finished(app)
+    ghost = store.Session(id="2026-01-07-1400-gone", seminar="Gone Seminar", utc_offset_min=330,
+                          started="2026-01-07T08:30:00+00:00")   # "recording", no runner, no folder
+    real = session.readable_sessions
+    monkeypatch.setattr(session, "readable_sessions", lambda root: [ghost, *real(root)])
+    state_now = app.get("/api/state")
+    assert state_now.status == 200 and state_now.json["active"] is None and state_now.json["interrupted"] == []
+    listed = app.get("/api/sessions")
+    assert listed.status == 200 and [x["id"] for x in listed.json["sessions"]] == [sid]
+    monkeypatch.setattr(app.recorder, "active", lambda: ghost)     # gone before its status was read
+    state_now = app.get("/api/state")
+    assert state_now.status == 200 and state_now.json["active"] is None
+
+
+def test_a_report_file_deleted_while_it_is_looked_for_is_skipped(app, monkeypatch):
+    sid = finished(app)
+    real = Path.stat
+
+    def gone(self, *a, **kw):
+        if self.suffix == ".xlsx":
+            raise FileNotFoundError(self.name)
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "stat", gone)
+    listed = app.get("/api/sessions")
+    assert listed.status == 200 and listed.json["sessions"][0]["files"]["xlsx"] is False
+    assert app.get(f"/report/{sid}/xlsx").status == 404

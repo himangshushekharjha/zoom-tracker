@@ -285,9 +285,17 @@ def delete(root: Path, sid: str) -> None:
     else:
         if runner_alive(s) or (damaged and _changed_recently(folder.iterdir())):
             raise RuntimeError(f"session {sid} is, or may still be, running")
-    for path in (reports, folder):  # the recording last: while it is there, a failed delete can be tried again
-        if path.exists():
-            shutil.rmtree(path)
+    # The recording last, and session.json last of all: while they are there, a delete that fails part way (a file
+    # open in another program) leaves the session listed, to be deleted again.
+    if reports.exists():
+        _retry(lambda: shutil.rmtree(reports))
+    if not folder.exists():
+        return
+    for path in folder.iterdir():
+        if path.name != "session.json":
+            _retry(lambda: shutil.rmtree(path) if path.is_dir() else path.unlink())
+    _retry(lambda: (folder / "session.json").unlink(missing_ok=True))
+    _retry(folder.rmdir)
 
 
 def read_settings(root: Path) -> dict:

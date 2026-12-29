@@ -376,3 +376,37 @@ def test_create_removes_the_folder_if_the_first_save_fails(tmp_path, monkeypatch
     with pytest.raises(OSError, match="disk full"):
         create(tmp_path, "S", NOW)
     assert list((tmp_path / "raw").iterdir()) == []
+
+
+@pytest.mark.parametrize("sid,record", [("2026-01-07-1500-demo-seminar", True), ("2026-01-07", False)])
+def test_a_partly_failed_delete_stays_listed_and_can_be_repeated(tmp_path, monkeypatch, sid, record):
+    """The second case is an old date folder, which has no session.json."""
+    monkeypatch.setattr(ss, "_TRIES", 2)
+    folder = raw_dir(tmp_path, sid)
+    (folder / "logs").mkdir(parents=True)
+    for name in ("panel.jsonl", "tiles.jsonl", "logs/runner.log"):
+        (folder / name).write_text("", encoding="utf-8")
+    if record:
+        ss.save(tmp_path, Session(id=sid, seminar="Demo Seminar", utc_offset_min=330,
+                                  started="2026-01-07T09:30:00+00:00", state="done"))
+    with (folder / "tiles.jsonl").open("rb"):                # as another program would
+        with pytest.raises(PermissionError):
+            delete(tmp_path, sid)
+        assert [s.id for s in list_sessions(tmp_path)] == [sid]
+        assert load(tmp_path, sid).seminar == ("Demo Seminar" if record else "")
+    delete(tmp_path, sid)
+    assert not folder.exists() and list_sessions(tmp_path) == []
+
+
+def test_delete_waits_out_a_brief_lock(tmp_path):
+    s = create(tmp_path, "Demo Seminar", datetime.now(timezone.utc))
+    path = raw_dir(tmp_path, s.id) / "tiles.jsonl"
+    path.write_text("", encoding="utf-8")
+    held = path.open("rb")
+    release = threading.Timer(0.2, held.close)
+    release.start()
+    try:
+        delete(tmp_path, s.id)
+    finally:
+        release.join()
+    assert not raw_dir(tmp_path, s.id).exists()
