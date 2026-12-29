@@ -360,3 +360,32 @@ def test_the_row_limit_does_not_count_the_header_or_drop_rows():
 
 def test_pasted_nul_characters_are_just_spaces():
     assert names(parse_text("Name\x00,Role\nAsha\x00Rao,staff")) == ["Asha Rao"]
+
+
+def test_a_workbook_with_too_many_elements_is_refused(monkeypatch):
+    monkeypatch.setattr(cl, "MAX_ELEMENTS", 50)
+    assert "too big" in bad("list.xlsx", xlsx_with("<row>" + "<c/>" * 100 + "</row>"))
+
+
+def test_too_many_aliases_in_an_upload_are_refused():
+    cell = "|".join(f"z{i}" for i in range(300))
+    with pytest.raises(ListError, match="aliases"):
+        parse_text("name,aliases\n" + "".join(f"Asha {chr(65 + i % 26)}{chr(65 + i // 26)},{cell}\n"
+                                              for i in range(100)), is_csv=True)
+
+
+def test_one_column_csv_keeps_the_whole_name():
+    assert names(parse_file("list.csv", b"name\nRaghavan, Sarala\n")) == ["Raghavan, Sarala"]
+
+
+def test_a_saved_list_with_odd_quotes_can_still_be_read_and_replaced(tmp_path):
+    put(tmp_path, 'group,communicator,name,role,aliases,listed\n1,Asha,"Asha" Rao,member,,yes\n')
+    assert [r["name"] for r in read(tmp_path, SEM)] == ["Asha Rao"] == list(R.load_roster(list_path(tmp_path)).people)
+    add_alias(tmp_path, SEM, "Asha Rao", "AR")
+    assert load(tmp_path, "Asha Rao") == 1
+
+
+@pytest.mark.parametrize("line", ["Asha Rao/asha@example.com", "Asha Rao +91 - (98765) 43210",
+                                  "Asha Rao (98765) - 43210"])
+def test_private_details_leave_the_whole_name(line):
+    assert names(parse_text(line)) == ["Asha Rao"]
