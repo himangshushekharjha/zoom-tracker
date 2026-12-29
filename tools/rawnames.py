@@ -65,6 +65,11 @@ def read_complete(r) -> bool:
     return bool(exp) and not far_fewer(len(r.get("items") or []), exp)
 
 
+def short_read(r) -> bool:
+    """More than 3 rows short of the header count: it shows who is there, not who has gone."""
+    return bool(r.get("expected")) and len(r.get("items") or []) < r["expected"] - 3
+
+
 def meeting_only(r) -> dict:
     """A panel read without the waiting room and section headings. "Joined (N)" is then the header count, so old
     recordings are repaired by a rebuild; the file itself is not touched."""
@@ -98,10 +103,31 @@ GAP_OVER = 180.0  # s between good reads before the time in between counts as no
 
 def not_recorded(records, start, end, slept, tz) -> tuple[list, list]:
     """([(from, to)], sentences) for one recording. records = panel.jsonl lines; start and end = when the
-    recording was started and stopped, None if unknown; slept = [[from, to]] the runner saw the PC asleep."""
-    reads = sorted(read_times(r) for r in records if good_read(r))
+    recording was started and stopped, None if unknown; slept = [[from, to]] the runner saw the PC asleep.
+    The sentences also name the times when only part of the list could be read."""
+    reads = sorted((*read_times(r), short_read(meeting_only(r))) for r in records if good_read(r))
     gaps, done = [], start
-    for begin, finish in reads:
+    # stretches without a gap or a whole-list read in them, but with short ones
+    partly, since, last, short_seen = [], None, None, False
+
+    def close(until):
+        if short_seen and until - since > timedelta(seconds=GAP_OVER):
+            partly.append((since, until))
+
+    for begin, finish, short in reads:
+        if last is not None and (begin - last).total_seconds() > GAP_OVER:
+            close(last)
+            since, short_seen = None, False
+        since = since or begin
+        if short:
+            short_seen = True
+        else:
+            close(begin)
+            since, short_seen = finish, False
+        last = finish
+    if last is not None:
+        close(last)
+    for begin, finish, _ in reads:
         if done is not None and (begin - done).total_seconds() > GAP_OVER:
             gaps.append((done, begin))
         done = finish if done is None else max(done, finish)
@@ -123,6 +149,9 @@ def not_recorded(records, start, end, slept, tz) -> tuple[list, list]:
             f"{hhmm(a)}-{hhmm(b)}" + (" (the PC was asleep)" if asleep(a, b) else "") for a, b in gaps) + ".")
     if tail:
         said.append(f"Last reading {hhmm(done)}.")
+    if partly:
+        said.append("Only part of the list could be read: "
+                    + ", ".join(f"{hhmm(a)}-{hhmm(b)}" for a, b in partly) + ".")
     return gaps, said
 
 

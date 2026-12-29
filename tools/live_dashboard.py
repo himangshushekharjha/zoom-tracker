@@ -31,7 +31,7 @@ ANSWER_S = 120.0        # s: a hand is answered if its owner speaks by then; una
 
 
 from rawnames import (ROLE_RE, STATUS_RE, good_read, host_row, meeting_only, meeting_rows,  # noqa: E402,F401
-                      not_recorded, parse_rooms, person, read_complete)
+                      not_recorded, parse_rooms, person, read_complete, short_read)
 import attendance  # noqa: E402
 import roster as rostermod  # noqa: E402
 import session_store as store  # noqa: E402
@@ -157,12 +157,14 @@ def slots(records, cap, gaps=()):
         yield r, seconds
 
 
-SHORT_MISSES = 3  # short reads in a row without someone before they are taken to have gone
+SHORT_MISSES = 3  # short reads in a row without someone before Zoom's count is asked whether they have gone
 
 
 def settle_short(reads, gaps=()):
     """What a read a few rows short says about who was there. Somebody listed is there. Somebody not listed keeps
-    the state they had until a full read, or SHORT_MISSES short reads in a row, settle that they are gone.
+    the state they had until a full read settles that they are gone, or they have been missing from SHORT_MISSES
+    short reads in a row and Zoom's own header count agrees: no more than 3 rows of those unseen are unaccounted
+    for by the drop from the people present to the header count.
     reads = [panel record with _ts, items, expected]. Returns (the records with the rows of those still there
     added back, the _ts of the short ones, came {(person, first _ts listed): since}, left {(person, last _ts
     listed): by}). came and left hold only arrivals and departures whose time isn't known to the reading."""
@@ -172,34 +174,55 @@ def settle_short(reads, gaps=()):
         for item in r["items"]:
             by_key[ident_key(person(item))].append(item)
         rows.append(by_key)
-    short = [bool(r.get("expected")) and len(r["items"]) < r["expected"] - 3 for r in reads]
+    short = [short_read(r) for r in reads]
     ts = [r["_ts"] for r in reads]
 
     def broken(a, b):
         return any(ts[a] <= g < ts[b] for g, _ in gaps)
 
     carried, came, left = [[] for _ in reads], {}, {}
-    for key in set().union(*rows):
-        prev, settled = None, None  # where they were last listed; the read that settled they had gone
-        for k in [i for i, found in enumerate(rows) if key in found] + [len(reads)]:
-            first = 0 if prev is None else prev + 1
-            settled = None
-            if prev is not None and k > first:
-                full = next((i for i in range(first, k) if not short[i]), None)
-                if (k if full is None else full) - first >= SHORT_MISSES:
-                    settled = first
-                else:
-                    settled = full
-                if settled is None:
-                    for i in range(first, k):
-                        carried[i] += rows[prev][key]
-                elif settled != first or short[first] or broken(prev, settled):
-                    left[(key, ts[prev])] = ts[settled]
-            if k < len(reads) and k and (prev is None or settled is not None):
+    present = {}             # person -> the read that last listed them
+    missed = defaultdict(list)  # person still present -> the short reads without them since
+    gone = {}                # person -> the read that settled they had gone
+
+    def settle(key, by):
+        seen = present.pop(key)
+        missed.pop(key, None)
+        gone[key] = by
+        if by != seen + 1 or short[by] or broken(seen, by):
+            left[(key, ts[seen])] = ts[by]
+
+    def carry(key):
+        for i in missed.pop(key, ()):
+            carried[i] += rows[present[key]][key]
+
+    for k, found in enumerate(rows):
+        for key in found:
+            carry(key)
+            if key not in present and k:  # an arrival: the last whole list without them
+                first = max((i + 1 for i in range(k) if key in rows[i]), default=0)
                 full = next((i for i in range(k - 1, first - 1, -1) if not short[i]), None)
                 if full != k - 1 or broken(full, k):
-                    came[(key, ts[k])] = ts[full if full is not None else settled or 0]
-            prev = k
+                    came[(key, ts[k])] = ts[full if full is not None else gone.get(key, 0)]
+            present[key] = k
+        unlisted = [key for key in present if key not in found]
+        if not short[k]:
+            for key in unlisted:
+                settle(key, k)
+            continue
+        for key in unlisted:
+            missed[key].append(k)
+        unseen = [key for key in unlisted if len(missed[key]) >= SHORT_MISSES]
+        if not unseen:
+            continue
+        since = k - SHORT_MISSES + 1
+        header = max(reads[i]["expected"] for i in range(since, k + 1))
+        count = {key: len(rows[i][key]) for key, i in present.items()}
+        if sum(count[key] for key in unseen) <= sum(count.values()) - header + 3:
+            for key in unseen:
+                settle(key, since)
+    for key in list(missed):
+        carry(key)
     reads = [{**r, "items": r["items"] + more} if more else r for r, more in zip(reads, carried)]
     return reads, {t for t, s in zip(ts, short) if s}, came, left
 

@@ -81,8 +81,9 @@ finished session ("Not recorded: 19:40-20:00.", with "the PC was asleep" when th
 time present, and nobody is marked as having left because of it. Someone first seen after it is shown as "Joined
 between 19:01 and 19:20", and not as late if the gap began in the first 10 minutes. Breakout rooms are only claimed
 when someone was seen in a room. In a reading more than 3 rows short, whoever is listed is there; whoever isn't
-stays as before until a full reading, or 3 short ones in a row, settle that they left ("left between 19:20 and
-19:21"). Rows without a name are ignored.
+stays as before until a full reading settles that they left, or 3 short ones in a row do while Zoom's own count has
+dropped enough to account for them ("left between 19:20 and 19:21"). More than 3 minutes of only short readings is
+named at the top and under the finished session ("Only part of the list could be read: 19:30-20:00."). Rows without a name are ignored.
 
 ## Class list (roster)
 

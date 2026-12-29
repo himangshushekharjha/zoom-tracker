@@ -18,6 +18,10 @@ from test_report_gaps import T0, at, ld, recording as session_folder, report, sh
 from test_web_app import app, serve, stopped_session, tools  # noqa: F401
 
 IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def at_time(m):
+    return datetime.fromisoformat(at(m))
 CLOSED = "Not recording: the Participants list is closed. Open it in Zoom."
 
 
@@ -234,17 +238,16 @@ def crowd(tmp_path, spans):
     return raw
 
 
-def test_rows_missing_from_reads_are_left_only_vaguely(tmp_path):
+def test_the_same_rows_unread_are_not_people_leaving(tmp_path):
     page, export = report(crowd(tmp_path, [(range(0, 21), 81), (range(21, 61), 66)]))
-    assert not re.search(r"Left \d\d:\d\d", shown(page)) and "In and out ·" not in shown(page)
-    assert {e[2] for e in export["events"]} == {"left between 19:20 and 19:21"}
+    assert export["events"] == [] and not re.search(r"Left \d\d:\d\d|left between|In and out \u00b7", shown(page))
 
 
 def test_someone_who_did_leave_around_short_reads_has_no_exact_time(tmp_path):
     page, export = report(crowd(tmp_path, [(range(0, 21), 81), (range(21, 31), 66), (range(31, 61), 80)]))
     text = shown(page)
-    assert "left between 19:20 and 19:21" in text and "Left 19:20" not in text
-    assert [e[2] for e in export["events"] if e[1] == CROWD[80]] == ["left between 19:20 and 19:21"]
+    assert "left between 19:20 and 19:31" in text and "Left 19:20" not in text
+    assert [e[2] for e in export["events"]] == ["left between 19:20 and 19:31"]
 
 
 def test_slow_reading_does_not_hide_that_chat_gave_up(tmp_path):
@@ -262,11 +265,12 @@ SHORT_WITH_39 = [*range(33), 39]
 
 
 def forty(tmp_path, reads):
-    """reads = [(minute, row numbers read)] of a meeting of 40."""
+    """reads = [(minute, row numbers read[, header count])] of a meeting of 40."""
     raw = session_folder(tmp_path, [])
     (raw / "panel.jsonl").write_text("".join(json.dumps(
-        {"ts": at(m), "status": "ok", "items": [f"{FORTY[i]}, Video on" for i in rows], "expected": 40,
-         "read_s": 1.0}) + "\n" for m, rows in reads), encoding="utf-8")
+        {"ts": at(m), "status": "ok", "items": [f"{FORTY[i]}, Video on" for i in rows],
+         "expected": header[0] if header else 40, "read_s": 1.0}) + "\n" for m, rows, *header in reads),
+        encoding="utf-8")
     return raw
 
 
@@ -312,25 +316,75 @@ def test_short_reads_do_not_cost_minutes(tmp_path):
     assert minutes(export, LAST) >= 60 and events_of(export, LAST) == [] and "In and out ·" not in shown(page)
 
 
-@pytest.mark.parametrize("missed,left", [(2, False), (3, True)])
-def test_three_short_reads_settle_that_someone_left(tmp_path, missed, left):
-    reads = [(m, FULL) for m in range(21)] + [(m, SHORT) for m in range(21, 21 + missed)] + \
-            [(m, SHORT_WITH_39) for m in range(21 + missed, 41)]
+def gone_eleven(first, last):
+    """Rows 29-39 have left and Zoom says 30; each read misses 4 more, a different 4 every time."""
+    return [(m, [i for i in range(29) if not (m * 4) % 29 <= i < (m * 4) % 29 + 4], 30)
+            for m in range(first, last + 1)]
+
+
+@pytest.mark.parametrize("short_reads,left", [(2, False), (3, True)])
+def test_three_short_reads_settle_it_when_the_header_agrees(tmp_path, short_reads, left):
+    reads = [(m, FULL) for m in range(21)] + gone_eleven(21, 20 + short_reads)
     _, export = report(forty(tmp_path, reads))
     assert bool(events_of(export, LAST)) == left
 
 
-def test_leaving_is_shown_when_only_short_reads_follow(tmp_path):
-    reads = [(m, FULL) for m in range(21)] + [(m, SHORT) for m in range(21, 41)]
-    raw = forty(tmp_path, reads)
+def test_the_header_has_dropped_so_they_left(tmp_path):
+    raw = forty(tmp_path, [(m, FULL) for m in range(21)] + gone_eleven(21, 40))
     page, export = report(raw)
-    assert "Left between 19:20 and 19:21" in shown(page).replace("left", "Left")
-    assert events_of(export, LAST) == ["left between 19:20 and 19:21"]
-    assert minutes(export, LAST) == 21
+    for name in FORTY[29:]:
+        assert events_of(export, name) == ["left between 19:20 and 19:21"]
+    assert all(events_of(export, name) == [] for name in FORTY[:29])
+    assert minutes(export, LAST) == 21 and minutes(export, FORTY[0]) >= 40
     live = {}
     now_page = ld.build(raw, T0, export=live, seminar="Demo", tz=IST)
-    assert live["here_now"] == 40  # Zoom's own count
+    assert live["here_now"] == 30
     assert f"100% \u2014 Left between 19:20 and 19:21 {LAST} " in shown(now_page).split(f"{LAST} 19:00", 1)[1]
+
+
+@pytest.mark.parametrize("header,rows", [(40, SHORT), (39, list(range(33)))])
+def test_a_header_that_does_not_account_for_them_marks_nobody(tmp_path, header, rows):
+    raw = forty(tmp_path, [(m, FULL) for m in range(21)] + [(m, rows, header) for m in range(21, 41)])
+    page, export = report(raw)
+    assert not any(events_of(export, name) for name in FORTY)
+    assert not re.search(r"left between|Left \d\d:\d\d", shown(page))
+    assert minutes(export, LAST) >= 40
+    live = {}
+    ld.build(raw, T0, export=live, seminar="Demo", tz=IST)
+    assert live["here_now"] == header
+
+
+PART = "Only part of the list could be read: 19:20-19:40."
+
+
+def test_a_long_run_of_short_reads_is_said_at_the_top(tmp_path):
+    reads = [(m, FULL) for m in range(21)] + [(m, SHORT) for m in range(21, 40)] + [(40, FULL)]
+    page, export = report(forty(tmp_path, reads))
+    assert PART in export["not_recorded"] and PART in shown(page) and PART in shown(export["email_html"])
+
+
+@pytest.mark.parametrize("minutes_short,said_so", [(2, False), (4, True)])
+def test_the_part_line_needs_more_than_three_minutes(minutes_short, said_so):
+    reads = [{"ts": at(m), "status": "ok", "items": ["x"] * (34 if 0 < m <= minutes_short else 40),
+              "expected": 40} for m in range(10)]
+    gaps, lines = rawnames.not_recorded(reads, T0, at_time(9), None, IST)
+    assert gaps == [] and any("Only part" in line for line in lines) == said_so
+
+
+def test_the_part_line_stands_beside_not_recorded_and_stops_at_it():
+    def read_(m, rows):
+        return {"ts": at(m), "status": "ok", "items": ["x"] * rows, "expected": 40}
+
+    reads = [read_(0, 40), *[read_(m, 34) for m in range(1, 11)], *[read_(m, 40) for m in range(20, 26)],
+             *[read_(m, 34) for m in range(26, 31)]]
+    _, lines = rawnames.not_recorded(reads, T0, at_time(30), None, IST)
+    assert lines == ["Not recorded: 19:10-19:20.", "Only part of the list could be read: 19:00-19:10, 19:25-19:30."]
+
+
+def test_a_finished_row_has_the_part_line(app):
+    s, out = stopped_session(app, utc_offset_min=330)
+    (out / "live.json").write_text(json.dumps({"not_recorded": [PART]}), encoding="utf-8")
+    assert app.get("/api/sessions").json["sessions"][0]["notes"] == [PART]
 
 
 def test_a_full_read_settles_it_at_once(tmp_path):
@@ -341,14 +395,9 @@ def test_a_full_read_settles_it_at_once(tmp_path):
 
 
 def test_the_same_minute_is_said_once(tmp_path):
-    raw = forty(tmp_path, [(m, FULL) for m in range(11)])
-    lines = (raw / "panel.jsonl").read_text(encoding="utf-8").splitlines()
-    more = [{"ts": at(10 + s / 60), "status": "ok", "items": [f"{FORTY[i]}, Video on" for i in SHORT],
-             "expected": 40, "read_s": 1.0} for s in (15, 30, 45)]
-    more += [{"ts": at(m), "status": "ok", "items": [f"{FORTY[i]}, Video on" for i in SHORT], "expected": 40,
-              "read_s": 1.0} for m in range(11, 31)]
-    (raw / "panel.jsonl").write_text("\n".join(lines + [json.dumps(r) for r in more]) + "\n", encoding="utf-8")
-    page, export = report(raw)
+    reads = [(m, FULL) for m in range(11)] + [(10.25, SHORT), (10.5, list(range(39)))] + \
+            [(m, list(range(39))) for m in range(11, 31)]
+    page, export = report(forty(tmp_path, reads))
     assert "between 19:10 and 19:10" not in shown(page) and "Left 19:10" in shown(page)
     assert not any("between" in e[2] for e in export["events"])
 
