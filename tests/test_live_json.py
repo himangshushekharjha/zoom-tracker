@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -126,3 +127,17 @@ def test_locked_live_json_does_not_stop_the_final_report(data, monkeypatch):
     assert run(data, "--final", "--no-email") == 0
     out = data / "reports" / DATE
     assert (out / "events.csv").exists() and not (out / "live.json").exists()
+
+
+@pytest.mark.parametrize("extra, page", [((), "raw/{}/dashboard.html"),
+                                         (("--final", "--no-email"), "reports/{}/report.html")])
+def test_session_runs_use_the_sessions_time_zone(tmp_path, extra, page):
+    sid = ld.store.create(tmp_path, "Demo Seminar", T0.astimezone(ld.zone(60))).id
+    jl(tmp_path / "raw" / sid / "panel.jsonl",
+       [{"ts": (T0 + timedelta(seconds=30 * i)).isoformat(), "status": "ok", "items": ["Ann, Video on"], "expected": 1}
+        for i in range(3)])
+    assert ld.main(["--raw", str(tmp_path / "raw"), "--session", sid, "--stop-file", str(tmp_path / "STOP"), *extra]) == 0
+    html = (tmp_path / page.format(sid)).read_text(encoding="utf-8")
+    text = " ".join(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style).*?</(script|style)>", " ", html, flags=re.S)).split())
+    assert "UTC+01:00" in text and not re.search(r"\bIST\b", text)
+    assert "15:15" in text and f"data/raw/{sid}" in text

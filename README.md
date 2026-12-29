@@ -26,8 +26,8 @@ Join the meeting in Zoom, open the **Participants** panel, then:
 ```
 
 `--seminar` is required: it names the report and picks the class list. This starts the recorders and the live dashboard, stops at 22:00 and writes the final report.
-**Command-line times are IST** (India Standard Time). A report shows times in its session's own time zone, which is the
-PC's time zone when the session started; recordings in plain date folders are shown in IST.
+**Command-line times are IST** (India Standard Time). A report shows times in the time zone saved with its session: IST for
+sessions started from the command line and for recordings in plain date folders.
 
 - `--until` earlier than now means tomorrow. Without `--until` the session stops after 12 hours.
 - Each run gets its own folder, `data/raw/<session>/`, where `<session>` is `<date>-<HHMM>-<seminar>`.
