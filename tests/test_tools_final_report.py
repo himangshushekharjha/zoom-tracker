@@ -265,13 +265,21 @@ def test_resolve_roster_paths(tmp_path):
     assert "Dan" in r.people and "roster.csv" in line
 
 
+def test_resolve_roster_in_a_data_folder(tmp_path):
+    (tmp_path / "rosters").mkdir()
+    (tmp_path / "rosters" / "demo-seminar.csv").write_text(ROSTER, encoding="utf-8")
+    r, line = ld.resolve_roster("Demo Seminar", data=tmp_path)
+    assert "Ann" in r.people and str(tmp_path / "rosters" / "demo-seminar.csv") in line
+
+
 def test_session_passes_seminar_to_both_commands():
     from argparse import Namespace
     spec = importlib.util.spec_from_file_location("tools_session_sem", TOOLS / "session.py")
     s = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(s)
     args = Namespace(until="22:05", since="19:40", stop_file="x", python="py", raw="data/raw", loop=60.0,
-                     config="config.toml", seminar="Other Seminar")
+                     config="config.toml", seminar="Other Seminar",
+                     session_id="2026-01-07-1940-other-seminar")
     live = dict(s.child_commands(args))["live_dashboard"]
     assert live[live.index("--seminar") + 1] == "Other Seminar"
     fin = s.final_command(args)

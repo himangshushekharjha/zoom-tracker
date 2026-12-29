@@ -1,11 +1,15 @@
 r"""One-command live-session runner: starts the raw recorder, chat recorder and live dashboard as
 child processes, waits for --until / the STOP file / Ctrl+C, stops them, then writes the final report.
 
-Usage (repo root):  .venv\Scripts\python tools\session.py --seminar "My Seminar" --until 22:05 [--since HH:MM] [--email]
+Usage (repo root):  .venv\Scripts\python tools\session.py --seminar "My Seminar" [--until 22:05] [--since HH:MM] [--email]
 Stop early:         powershell -File tools\stop_session.ps1   (or Ctrl+C in this window)
 
---since defaults to the earliest record already in today's raw files (so restarting this script does
-not truncate the report), else now. Children run in their own process group: Ctrl+C reaches only this
+Each run records into its own folder, <data>/raw/<date>-<HHMM>-<seminar>, described by its session.json.
+--session-id records into an existing one. Without it, a run of the same seminar that was cut off less than
+12 hours after it started is continued. Exit code 3: a runner is already alive; 2: no such session.
+--since defaults to the session's start; --until to 12 hours from now. The PC is kept awake while this runs.
+
+Children run in their own process group: Ctrl+C reaches only this
 script, which asks them to stop through the STOP file and then ignores further Ctrl+C until the final
 report is written. A child that dies is restarted (at most 3 times) and reported here.
 
@@ -16,7 +20,7 @@ up for --share-after minutes after the session stopped; a new STOP file or Ctrl+
 from __future__ import annotations
 
 import argparse
-import json
+import ctypes
 import os
 import re
 import shutil
@@ -28,30 +32,41 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-IST = timezone(timedelta(hours=5, minutes=30), "IST")
+import psutil
+
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import session_store as store  # noqa: E402
+from timeutil import IST, parse_since, parse_until, zone, zone_label  # noqa: E402
+
 # Children get their own process group, so the console's Ctrl+C reaches only session.py, which then
 # stops them cleanly through the STOP file (the chat recorder finishes its final pass).
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+CHILD_FLAGS = NEW_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_RESTARTS = 3
+RESUME_WITHIN = timedelta(hours=12)
+DEFAULT_LENGTH = timedelta(hours=12)
+STARTING_FOR = timedelta(seconds=30)  # a session this new with no runner_pid yet is starting, not cut off
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
 
 
 def child_commands(args) -> list[tuple[str, list[str]]]:
     """(name, argv) for each long-running child process."""
     base = [args.python, "-u"]
     common = ["--until", args.until, "--stop-file", args.stop_file]
+    folder = ["--session-dir", str(Path(args.raw) / args.session_id)]
     return [
-        ("record_raw", base + [str(TOOLS / "record_raw.py")] + common),
-        ("record_chat", base + [str(TOOLS / "record_chat.py")] + common + ["--interval", "1200"]),
+        ("record_raw", base + [str(TOOLS / "record_raw.py")] + folder + common),
+        ("record_chat", base + [str(TOOLS / "record_chat.py")] + folder + common + ["--interval", "1200"]),
         ("live_dashboard", base + [str(TOOLS / "live_dashboard.py"), "--loop", f"{args.loop:g}",
-                                   "--since", args.since, "--raw", args.raw,
+                                   "--session", args.session_id, "--since", args.since, "--raw", args.raw,
                                    "--seminar", args.seminar] + common),
     ]
 
 
 def final_command(args) -> list[str]:
-    cmd = [args.python, "-u", str(TOOLS / "live_dashboard.py"), "--final", "--since", args.since,
-           "--raw", args.raw, "--config", args.config, "--seminar", args.seminar]
+    cmd = [args.python, "-u", str(TOOLS / "live_dashboard.py"), "--final", "--session", args.session_id,
+           "--since", args.since, "--raw", args.raw, "--config", args.config, "--seminar", args.seminar]
     if getattr(args, "email", False):
         cmd.append("--email")
     if getattr(args, "no_email", False):
@@ -94,11 +109,17 @@ def newest_report(reports_dir):
     return files[-1] if files else None
 
 
-def _spawn(cmd, log_path):
+def child_options(cwd) -> dict:
+    """Popen options for every child: no console window, run in the data folder (uiautomation writes its log
+    to the current one), and print UTF-8 so any seminar or Zoom name can go to the log."""
+    return {"cwd": str(cwd), "creationflags": CHILD_FLAGS, "env": {**os.environ, "PYTHONIOENCODING": "utf-8"}}
+
+
+def _spawn(cmd, log_path, cwd):
     log = open(log_path, "a", encoding="utf-8")
     log.write(f"\n--- {datetime.now(IST):%Y-%m-%d %H:%M:%S} IST: {' '.join(cmd)}\n")
     log.flush()
-    return subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, creationflags=NEW_GROUP), log
+    return subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, **child_options(cwd)), log
 
 
 class Share:
@@ -118,12 +139,12 @@ class Share:
             pointer = day_dir / "share_pointer.txt"
             self.set_target(pointer, day_dir / "dashboard.html")
             srv = _spawn([args.python, "-u", str(TOOLS / "serve_file.py"), "--pointer", str(pointer),
-                          "--port", str(args.share_port)], log_dir / "serve.log")
+                          "--port", str(args.share_port)], log_dir / "serve.log", Path(args.raw).parent)
             self.procs.append(srv)
             cf_log = log_dir / "cloudflared.log"
             offset = cf_log.stat().st_size if cf_log.exists() else 0  # ignore URLs from earlier runs
             cf, _ = cfp = _spawn([exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{args.share_port}"],
-                                 cf_log)
+                                 cf_log, Path(args.raw).parent)
             self.procs.append(cfp)
             self.pointer = pointer
             end = time.monotonic() + timeout
@@ -165,35 +186,72 @@ class Share:
         self.procs = []
 
 
-def earliest_record_time(day_dir, files=("panel.jsonl", "tiles.jsonl", "rooms.jsonl")):
-    """Earliest record timestamp (aware datetime) in the day's raw files, or None. The files are
-    append-only, so the first parseable line of each is its earliest."""
-    best = None
-    for name in files:
-        path = Path(day_dir) / name
-        if not path.exists():
-            continue
-        try:
-            with path.open(encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        ts = datetime.fromisoformat(json.loads(line)["ts"])
-                    except (ValueError, KeyError, TypeError):
-                        continue
-                    if best is None or ts < best:
-                        best = ts
-                    break
-        except OSError:
-            continue
-    return best
+def run_times(since, until, started: str, now: datetime) -> tuple[datetime, datetime]:
+    """(report start, stop time). `now` is in the session's zone; `since` and `until` are the options or None."""
+    start = datetime.fromisoformat(started).astimezone(now.tzinfo)
+    first = parse_since(since, start.date(), now.tzinfo) if since else start
+    if first - start > timedelta(hours=12):  # "23:50" for a session that started just after midnight
+        first -= timedelta(days=1)
+    return first, parse_until(until, now) if until else now + DEFAULT_LENGTH
 
 
-def default_since(day_dir, now: datetime) -> str:
-    """HH:MM IST for --since: the earliest record already recorded today, else now."""
-    first = earliest_record_time(day_dir)
-    first = first.astimezone(IST) if first else None
-    t = first if first and first.date() == now.date() else now
-    return f"{t:%H:%M}"
+def readable_sessions(data: Path) -> list:
+    """list_sessions, with its stand-ins for locked files loaded properly. OSError if one stays unreadable:
+    it may be the session that is recording."""
+    found = []
+    for s in store.list_sessions(data):
+        if s.state == "failed":
+            try:
+                s = store.load(data, s.id)
+            except OSError as e:
+                raise OSError(f"cannot read session {s.id}, which may be recording ({e})") from e
+        if s:
+            found.append(s)
+    return found
+
+
+def busy(sessions, session_id, now: datetime):
+    """The session that stops this run from starting, or None: any with a live runner, or another one that is
+    just starting."""
+    for s in sessions:
+        starting = (s.state == "recording" and s.runner_pid is None
+                    and now - datetime.fromisoformat(s.started) < STARTING_FOR)
+        if store.runner_alive(s) or (starting and s.id != session_id):
+            return s
+    return None
+
+
+def resumable(sessions, seminar: str, now: datetime):
+    """The session to continue: this seminar's newest, if it was cut off less than 12 hours after it started.
+    `sessions` is newest first."""
+    slug = store.seminar_slug(seminar)
+    newest = next((s for s in sessions if not s.legacy and store.seminar_slug(s.seminar) == slug), None)
+    if (newest and newest.state == "recording" and not store.runner_alive(newest)
+            and now - datetime.fromisoformat(newest.started) < RESUME_WITHIN):
+        return newest
+    return None
+
+
+def set_execution_state(flags: int) -> int:
+    return ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(flags))
+
+
+def keep_awake(on: bool, say=print) -> None:
+    """Stop the PC sleeping or blanking the screen (call from the main thread). Never fatal."""
+    try:
+        ok = set_execution_state(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if on else 0))
+    except (AttributeError, OSError):  # not Windows
+        ok = 0
+    if not ok:
+        say("WARNING: could not keep the PC awake; check its sleep settings")
+
+
+def _save(data: Path, s) -> None:
+    """A state change that can't be written must not stop the recording or the report."""
+    try:
+        store.save(data, s)
+    except OSError as e:
+        print(f"WARNING: could not update session.json ({type(e).__name__}: {e})")
 
 
 class Child:
@@ -204,14 +262,6 @@ class Child:
         self.restarts = 0
         self.retry_at = None
         self.gave_up = False
-
-
-def _start(name, cmd, log_dir):
-    log = open(log_dir / f"{name}.log", "a", encoding="utf-8")
-    log.write(f"\n--- {datetime.now(IST):%Y-%m-%d %H:%M:%S} IST: {' '.join(cmd)}\n")
-    log.flush()
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, creationflags=NEW_GROUP)
-    return proc, log
 
 
 def supervise(children, start, now, max_restarts=MAX_RESTARTS, backoff=5.0, say=print) -> None:
@@ -275,16 +325,16 @@ def _stop_children(children, grace: float = 150.0, say=print) -> None:
             c.log.close()
 
 
-def _run() -> int:
-    now = datetime.now(IST)
+def _run(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--until", default="22:05", help="HH:MM IST")
-    ap.add_argument("--since", default=None,
-                    help="report start HH:MM IST (default: earliest record already in today's raw files, else now)")
-    ap.add_argument("--raw", default="data/raw")
-    ap.add_argument("--seminar", required=True, help="seminar name (picks data/rosters/<name>.csv)")
+    ap.add_argument("--until", default=None,
+                    help="HH:MM (tomorrow if already past) or ISO with offset (default: 12 hours from now)")
+    ap.add_argument("--since", default=None, help="report start HH:MM or ISO (default: the session's start)")
+    ap.add_argument("--data", default=None, help="data folder: raw/, reports/, rosters/ (default: the repo's data)")
+    ap.add_argument("--session-id", default=None, help="record into this existing session")
+    ap.add_argument("--seminar", default=None, help="seminar name (picks <data>/rosters/<name>.csv)")
     ap.add_argument("--loop", type=float, default=60.0, help="dashboard refresh seconds")
-    ap.add_argument("--stop-file", default="data/STOP")
+    ap.add_argument("--stop-file", default=None, help="default: <data>/STOP")
     ap.add_argument("--email", action="store_true", help="email the final report")
     ap.add_argument("--no-email", action="store_true", help="never email the final report")
     ap.add_argument("--to", default=None, help="comma-separated recipients (overrides config)")
@@ -296,41 +346,88 @@ def _run() -> int:
     ap.add_argument("--share-after", type=float, default=60.0, help="minutes the link stays up after the stop")
     ap.add_argument("--cloudflared", default=None,
                     help="path to cloudflared (default: PATH, then %%USERPROFILE%%\\tools-bin)")
-    args = ap.parse_args()
-    args.python = sys.executable
-    if args.since is None:
-        args.since = default_since(Path(args.raw) / f"{now:%Y-%m-%d}", now)
-        print(f"--since {args.since} (earliest record today, else now)")
+    args = ap.parse_args(argv)
+    if not args.session_id and not (args.seminar or "").strip():
+        ap.error("--seminar is required (unless --session-id is given)")
+    now = datetime.now(IST)
+    try:  # a mistyped time must fail before a session folder is made
+        run_times(args.since, args.until, now.isoformat(), now)
+    except ValueError as e:
+        ap.error(f"bad --since or --until: {e}")
+
+    # children run in the data folder, so every path handed to them is absolute
+    data = Path(args.data or store.data_root()).resolve()
+    stop = Path(args.stop_file).resolve() if args.stop_file else data / "STOP"
+    args.raw, args.stop_file, args.python = str(data / "raw"), str(stop), sys.executable
+    args.config = str(Path(args.config).resolve())
+    if args.cloudflared and Path(args.cloudflared).is_file():
+        args.cloudflared = str(Path(args.cloudflared).resolve())
+
+    # checked before anything is touched: the STOP file may belong to the other run
+    try:
+        sessions = readable_sessions(data)
+    except OSError as e:
+        print(f"not starting: {e}", file=sys.stderr)
+        return 3
+    other = busy(sessions, args.session_id, now)
+    if other:
+        print(f"already recording {other.seminar} (session {other.id}); stop it with tools\\stop_session.ps1",
+              file=sys.stderr)
+        return 3
+    if args.session_id:
+        try:
+            session = store.load(data, args.session_id)
+        except ValueError:
+            session = None
+        if session is None or session.legacy:  # an old date folder has no session.json to keep state in
+            print(f"no session to record into: {args.session_id}", file=sys.stderr)
+            return 2
+        args.seminar = args.seminar or session.seminar
+        if not args.seminar.strip():
+            print(f"session {args.session_id} has no seminar name; give --seminar", file=sys.stderr)
+            return 2
+    else:
+        session = resumable(sessions, args.seminar, now) or store.create(data, args.seminar, now)
+
+    tz = zone(session.utc_offset_min)
+    since, end = run_times(args.since, args.until, session.started, datetime.now(tz))
+    args.session_id, args.since, args.until = session.id, since.isoformat(), end.isoformat()
     interrupted = threading.Event()
     # repeated Ctrl+C must never abort the shutdown or the final report
     signal.signal(signal.SIGINT, lambda *_: interrupted.set())
 
-    stop = Path(args.stop_file)
+    me = psutil.Process()
+    session.runner_pid, session.runner_created = me.pid, me.create_time()
+    session.state, session.ended = "recording", None
+    store.save(data, session)
+
     if stop.exists():
         stop.unlink()
         print(f"removed stale {stop}")
-    hh, mm = map(int, args.until.split(":"))
-    end = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    log_dir = Path(args.raw) / f"{now:%Y-%m-%d}" / "logs"
+    log_dir = store.raw_dir(data, session.id) / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
+    print(f"session {session.id} -> {log_dir.parent}")
 
-    children: list[Child] = []
-    for name, cmd in child_commands(args):
-        proc, log = _start(name, cmd, log_dir)
-        children.append(Child(name, cmd, log_dir / f"{name}.log", proc, log))
-        print(f"started {name} (pid {proc.pid}) -> {log_dir / (name + '.log')}")
+    keep_awake(True)
     share = Share()
     try:
-        return _session(args, now, end, stop, log_dir, children, interrupted, share)
+        children: list[Child] = []
+        for name, cmd in child_commands(args):
+            log_path = log_dir / f"{name}.log"
+            proc, log = _spawn(cmd, log_path, data)
+            children.append(Child(name, cmd, log_path, proc, log))
+            print(f"started {name} (pid {proc.pid}) -> {log_path}")
+        return _session(args, data, session, end, stop, log_dir, children, interrupted, share)
     finally:
         share.close()
+        keep_awake(False)
 
 
-def _session(args, now, end, stop, log_dir, children, interrupted, share) -> int:
+def _session(args, data, session, end, stop, log_dir, children, interrupted, share) -> int:
     reason = "until time reached"
     if args.share:
         share.start(args, log_dir.parent, log_dir, interrupted)
-    print(f"running until {end:%H:%M} IST; stop with stop_session.ps1 or Ctrl+C")
+    print(f"running until {end:%H:%M} {zone_label(end.tzinfo)}; stop with stop_session.ps1 or Ctrl+C")
     while datetime.now(IST) < end:
         if interrupted.is_set():
             reason = "Ctrl+C"
@@ -338,12 +435,14 @@ def _session(args, now, end, stop, log_dir, children, interrupted, share) -> int
         if stop.exists():
             reason = "STOP file"
             break
-        supervise(children, lambda c: _start(c.name, c.cmd, log_dir), time.monotonic())
+        supervise(children, lambda c: _spawn(c.cmd, c.log_path, Path(args.raw).parent), time.monotonic())
         if not any_alive(children):
             reason = "all children exited"
             break
         time.sleep(1.0)
     print(f"stopping: {reason}")
+    session.state, session.ended = "finishing", datetime.now(timezone.utc).isoformat(timespec="seconds")
+    _save(data, session)
     if reason == "Ctrl+C":  # every child honours the STOP file; further Ctrl+C is ignored
         stop.parent.mkdir(parents=True, exist_ok=True)
         stop.write_text("stop requested by session.py Ctrl+C\n")
@@ -361,11 +460,13 @@ def _session(args, now, end, stop, log_dir, children, interrupted, share) -> int
     try:
         with open(log_dir / "final.log", "a", encoding="utf-8") as log:
             rc = subprocess.run(final_command(args), stdout=log, stderr=subprocess.STDOUT,
-                                creationflags=NEW_GROUP).returncode
+                                **child_options(data)).returncode
     except Exception as e:
         print(f"final report could not run: {type(e).__name__}: {e}")
     if rc != 0:
         print(f"final report failed (exit {rc}); see {log_dir / 'final.log'}")
+    session.state = "done" if rc == 0 else "failed"
+    _save(data, session)
     if share.url:
         print(f"share link: {share.url}")
         interrupted.clear()  # Ctrl+C during the final report was ignored; a new one now closes the share
@@ -392,9 +493,12 @@ def _hold_share(args, share, log_dir, stop, interrupted, stopped_at) -> None:
     print("share link closed")
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # a seminar name the console can't show must not crash the run
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     try:
-        return _run()
+        return _run(argv)
     except KeyboardInterrupt:  # only possible before the handler is installed
         print("stopped by Ctrl+C")
         return 0

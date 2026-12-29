@@ -90,6 +90,16 @@ def test_interrupt_actions_include_final_pass():
     assert chat.interrupt_actions() == ["final_pass", "exit"]
 
 
+def test_session_dir_is_used_as_given(tmp_path, monkeypatch):
+    folder, stop, sinks = tmp_path / "2026-01-07-1940-demo-seminar", tmp_path / "STOP", []
+    stop.write_text("")
+    monkeypatch.setattr(chat, "_safe_pass", lambda sink, label: sinks.append(sink.path))
+    monkeypatch.setattr("sys.argv", ["record_chat.py", "--session-dir", str(folder), "--stop-file", str(stop),
+                                     "--until", "2000-01-01T00:00:00+05:30"])
+    assert chat.main() == 0
+    assert sinks == [folder / "chat.jsonl"] and folder.is_dir()
+
+
 def test_default_interval_is_20_minutes():
     assert chat.DEFAULT_INTERVAL == 1200
 
@@ -98,7 +108,7 @@ def test_session_passes_chat_interval():
     from argparse import Namespace
     s = load("session")
     args = Namespace(seminar="Demo Seminar", until="22:05", since="19:40", stop_file="data/STOP", python="py.exe",
-                     raw="data/raw", loop=60.0)
+                     raw="data/raw", loop=60.0, session_id="2026-01-07-1940-demo-seminar")
     by = dict(s.child_commands(args))
     c = by["record_chat"]
     assert c[c.index("--interval") + 1] == "1200"

@@ -28,13 +28,20 @@ Join the meeting in Zoom, open the **Participants** panel, then:
 `--seminar` is required: it names the report and picks the class list. This starts the recorders and the live dashboard, stops at 22:00 and writes the final report.
 **All times are IST** (India Standard Time).
 
+- `--until` earlier than now means tomorrow. Without `--until` the session stops after 12 hours.
+- Each run gets its own folder, `data/raw/<session>/`, where `<session>` is `<date>-<HHMM>-<seminar>`.
+  If a run is cut off (crash, power cut), starting the same seminar again within 12 hours continues it.
+- One session at a time. While a runner is still alive, including while it keeps the share link up after
+  stopping, a second start is refused: run `stop_session.ps1` first.
+- The PC is kept from sleeping while the session runs.
+
 To stop early, press Ctrl+C in that window or run `powershell -File tools\stop_session.ps1`.
 
 ## Before you start: Zoom checklist
 
 - **Participants** panel open and tall.
 - Zoom **not minimised**. It can sit behind other windows.
-- PC plugged in, unlocked and not going to sleep.
+- PC plugged in and unlocked.
 - **Chat** panel open, if you want chat in the report.
 - Speaker view un-pinned, so Zoom shows who is speaking.
 - During breakouts: **Breakout Rooms** window open, with **every room expanded by hand**.
@@ -71,12 +78,12 @@ name to `aliases`. Never add phone numbers.
 
 | Output | Where |
 | --- | --- |
-| Live dashboard (refreshes every 60 s) | `data/raw/<date>/dashboard.html`; also `http://127.0.0.1:8765` when sharing is on |
-| Final report | `data/reports/<date>/report-<date>-<HHMM>.html` (`...-final.html` if rebuilt on a later day) |
+| Live dashboard (refreshes every 60 s) | `data/raw/<session>/dashboard.html`; also `http://127.0.0.1:8765` when sharing is on |
+| Final report | `data/reports/<session>/report-<date>-<HHMM>.html` (`...-final.html` if rebuilt on a later day) |
 | Excel workbook | same name, `.xlsx` |
 | Copy for email | same name, ending `-email.html` |
 | CSVs | `people.csv`, `chat.csv`, `events.csv` in the same folder |
-| Raw recordings and logs | `data/raw/<date>/*.jsonl`, `data/raw/<date>/logs/` |
+| Raw recordings and logs | `data/raw/<session>/*.jsonl`, `data/raw/<session>/logs/` |
 
 **Sending by Gmail?** Attach the `-email.html` copy and the `.xlsx`. Gmail blocks the full HTML because its
 Download Excel button rebuilds a file inside the browser, which looks like malware to mail filters.
@@ -86,13 +93,16 @@ Download Excel button rebuilds a file inside the browser, which looks like malwa
 The raw recordings are kept, so you can rebuild at any time, for example after fixing the class list:
 
 ```powershell
-.venv\Scripts\python tools\live_dashboard.py --final --date 2026-01-07 --since 19:00 --seminar "My Seminar" --no-email
+.venv\Scripts\python tools\live_dashboard.py --final --session 2026-01-07-1900-my-seminar --no-email
 ```
+
+`--date 2026-01-07` works too if there was only one session that day. Recordings made before sessions had their own
+folders are in `data/raw/<date>/`; rebuild them with `--date`, `--since` and `--seminar`.
 
 ## Sharing the live dashboard
 
 Without `--no-share`, `session.py` publishes the dashboard through a free Cloudflare quick tunnel and prints
-the link (also saved in `data/raw/<date>/share_url.txt`).
+the link (also saved in `data/raw/<session>/share_url.txt`).
 
 - **Anyone with the link can see participant names.**
 - It needs `cloudflared` on PATH or at `%USERPROFILE%\tools-bin\cloudflared.exe`. Without it, the session
@@ -141,7 +151,7 @@ With `auto = true` the report is emailed when a session ends. `--email` forces i
 
 | Problem | Try |
 | --- | --- |
-| Nobody is recorded | Open Participants, un-minimise Zoom, then check `data/raw/<date>/logs/record_raw.log` |
+| Nobody is recorded | Open Participants, un-minimise Zoom, then check `data/raw/<session>/logs/record_raw.log` |
 | No breakout data | Open the Breakout Rooms window and expand every room |
 | No chat | Open the Chat panel. It is read at the start, every 20 minutes and at the end |
 | Share link doesn't open | Wait, or use `http://127.0.0.1:8765` on the same PC |

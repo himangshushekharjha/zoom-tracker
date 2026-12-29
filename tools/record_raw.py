@@ -1,6 +1,6 @@
 """Emergency raw recorder (read-only) for a live session, before the full zt pipeline exists.
 
-Every --interval seconds it appends one JSON line to data/raw/<IST date>/panel.jsonl with the
+Every --interval seconds it appends one JSON line to panel.jsonl (in --session-dir, else data/raw/<IST date>) with the
 accessible text of every Participants-list row; while a Zoom window titled "*Breakout*" is open
 it appends one line every --rooms-interval seconds to rooms.jsonl with that window's named rows.
 It only scrolls the participant list if Zoom exposes fewer rows than "Participants (N)", and puts
@@ -27,6 +27,7 @@ import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rawnames import parse_rooms, person  # noqa: E402
+from timeutil import parse_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 HEADER_RE = r"^Participants\s*\(\d+\)"
@@ -274,19 +275,19 @@ def panel_step(out_dir: Path, verbose: bool, last_status):
 
 def _run() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--until", default="22:05", help="HH:MM IST")
+    ap.add_argument("--until", default="22:05", help="HH:MM IST (tomorrow if already past), or ISO with offset")
     ap.add_argument("--interval", type=float, default=10.0)
     ap.add_argument("--rooms-interval", type=float, default=30.0)
     ap.add_argument("--tiles-interval", type=float, default=3.0)
     ap.add_argument("--out", default="data/raw")
+    ap.add_argument("--session-dir", default=None, help="record into this folder (default: <out>/<today>)")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--stop-file", default="data/STOP", help="exit cleanly when this file exists")
     args = ap.parse_args()
 
     now = datetime.now(IST)
-    hh, mm = map(int, args.until.split(":"))
-    end = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    out_dir = Path(args.out) / now.strftime("%Y-%m-%d")
+    end = parse_until(args.until, now).astimezone(IST)
+    out_dir = Path(args.session_dir) if args.session_dir else Path(args.out) / now.strftime("%Y-%m-%d")
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"recording to {out_dir} until {end:%H:%M} IST (Ctrl+C to stop)")
 

@@ -1,6 +1,6 @@
 """Read-only recorder for Zoom's in-meeting chat (sender, time, text) via UI Automation.
 
-Appends each new message once to data/raw/<IST date>/chat.jsonl:
+Appends each new message once to chat.jsonl in --session-dir (else data/raw/<IST date>):
   {"ts": "<UTC when first captured>", "sender": ..., "time": "HH:MM", "text": ...}
 (+ "time_inferred": true when the row had no time and the previous message's time was carried over.)
 Messages scroll out of view between reads, so every read is a full pass: scroll to the top (posted
@@ -16,12 +16,16 @@ import argparse
 import ctypes
 import json
 import re
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import psutil
 import uiautomation as auto
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from timeutil import parse_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 WM_MOUSEWHEEL = 0x020A
@@ -247,16 +251,16 @@ def _safe_pass(sink: Sink, label: str) -> None:
 
 def _run() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--until", default="22:05")
+    ap.add_argument("--until", default="22:05", help="HH:MM IST (tomorrow if already past), or ISO with offset")
     ap.add_argument("--interval", type=float, default=DEFAULT_INTERVAL, help="seconds between full passes")
     ap.add_argument("--out", default="data/raw")
+    ap.add_argument("--session-dir", default=None, help="record into this folder (default: <out>/<today>)")
     ap.add_argument("--backfill", action="store_true", help="(no-op: every pass is a full pass)")
     ap.add_argument("--stop-file", default="data/STOP", help="exit cleanly when this file exists")
     args = ap.parse_args()
     now = datetime.now(IST)
-    hh, mm = map(int, args.until.split(":"))
-    end = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    out_dir = Path(args.out) / now.strftime("%Y-%m-%d")
+    end = parse_until(args.until, now).astimezone(IST)
+    out_dir = Path(args.session_dir) if args.session_dir else Path(args.out) / now.strftime("%Y-%m-%d")
     out_dir.mkdir(parents=True, exist_ok=True)
     sink = Sink(out_dir / "chat.jsonl")
     print(f"chat -> {sink.path} until {end:%H:%M} IST every {args.interval:g}s; "

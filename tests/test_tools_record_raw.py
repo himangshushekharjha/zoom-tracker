@@ -72,3 +72,14 @@ def test_append_survives_oserror(tmp_path, capsys):
     assert rr.append(tmp_path / "ok.jsonl", {"a": 1}) is True
     assert rr.append(tmp_path / "missing" / "x.jsonl", {"a": 1}) is False
     assert "append to x.jsonl failed" in capsys.readouterr().out
+
+
+def test_session_dir_is_used_as_given(tmp_path, monkeypatch):
+    mod = rr
+    folder, used = tmp_path / "2026-01-07-1940-demo-seminar", []
+    monkeypatch.setattr(mod, "tiles_step", lambda out, verbose: used.append(out) or [])
+    monkeypatch.setattr(mod, "panel_step", lambda out, verbose, last: used.append(out))
+    monkeypatch.setattr("sys.argv", ["record_raw.py", "--session-dir", str(folder), "--once",
+                                     "--until", "2026-01-07T23:00:00+05:30"])
+    assert mod.main() == 0
+    assert used == [folder, folder] and folder.is_dir()

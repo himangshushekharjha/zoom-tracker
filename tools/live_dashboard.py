@@ -16,7 +16,7 @@ import sys
 import time
 import traceback
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -30,8 +30,10 @@ BRIDGE_S = 180.0        # s: camera/presence ranges separated by less than this 
 
 from rawnames import ROLE_RE, STATUS_RE, parse_rooms, person  # noqa: E402,F401
 import roster as rostermod  # noqa: E402
+import session_store as store  # noqa: E402
 import xlsx  # noqa: E402
 from session_store import seminar_slug  # noqa: E402,F401
+from timeutil import parse_since, parse_until, zone  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_ROLES = {"%": "host", "^": "leader", "#": "assistant"}  # used when no per-session roles were inferred
@@ -44,14 +46,14 @@ SYMBOL_RULE = ("Roles from Zoom-name symbols, worked out per session: % is staff
 SYM_STRIP_RE = re.compile(r"^[\W_]+")  # any leading run of non-alphanumeric characters (symbols, spaces)
 
 
-def resolve_roster(seminar: str, roster_arg=None, repo: Path | None = None):
-    """(roster or None, description line). --roster PATH wins; else data/rosters/<slug>.csv."""
+def resolve_roster(seminar: str, roster_arg=None, repo: Path | None = None, data: Path | None = None):
+    """(roster or None, description line). --roster PATH wins (relative to the repo); else <data>/rosters/<slug>.csv."""
     repo = repo or REPO
     if roster_arg:
         p = Path(roster_arg)
         p = p if p.is_absolute() else repo / p
     else:
-        p = repo / "data" / "rosters" / f"{seminar_slug(seminar)}.csv"
+        p = (data or repo / "data") / "rosters" / f"{seminar_slug(seminar)}.csv"
     roster = rostermod.load_roster(p)
     return roster, (f"roster: {p}" if roster else f"no roster for {seminar}")
 
@@ -2230,43 +2232,64 @@ def run_final(raw_dir: Path, since: datetime, out_dir: Path, email: bool, config
 
 def _run(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--since", default="19:40", help="HH:MM IST")
-    ap.add_argument("--date", default=datetime.now(IST).strftime("%Y-%m-%d"))
+    ap.add_argument("--since", default=None,
+                    help="HH:MM or ISO with offset (default: the session's start; 19:40 for an old date folder)")
+    ap.add_argument("--date", default=datetime.now(IST).strftime("%Y-%m-%d"),
+                    help="an old date folder, else the only session of that date")
+    ap.add_argument("--session", default=None, help="session id (a folder name in <raw>)")
     ap.add_argument("--raw", default="data/raw")
     ap.add_argument("--loop", type=float, default=0, help="regenerate every N seconds (0 = once)")
-    ap.add_argument("--until", default="22:10")
+    ap.add_argument("--until", default="22:10", help="end of --loop: HH:MM (next one after --since) or ISO")
     ap.add_argument("--stop-file", default="data/STOP", help="exit cleanly when this file exists")
-    ap.add_argument("--final", action="store_true", help="write report.html + CSVs to <raw>/../reports/<date>")
-    ap.add_argument("--out", default=None, help="--final output dir (default: <raw>/../reports/<date>)")
+    ap.add_argument("--final", action="store_true", help="write report.html + CSVs to <raw>/../reports/<folder>")
+    ap.add_argument("--out", default=None, help="--final output dir (default: <raw>/../reports/<folder>)")
     ap.add_argument("--email", action="store_true", help="with --final: email the report (even if email.auto is off)")
     ap.add_argument("--no-email", action="store_true", help="with --final: never email")
     ap.add_argument("--to", default=None, help="comma-separated recipients (overrides config email.to)")
     ap.add_argument("--test-email", action="store_true", help="send a test message and exit")
     ap.add_argument("--config", default="config.toml")
-    ap.add_argument("--seminar", help="seminar name (required, except with --test-email)")
+    ap.add_argument("--seminar", help="seminar name (default: the session's)")
     ap.add_argument("--roster", default=None,
-                    help="roster CSV (relative paths are from the repo root); default data/rosters/<seminar>.csv")
+                    help="roster CSV (relative paths are from the repo root); default <raw>/../rosters/<seminar>.csv")
     args = ap.parse_args(argv)
     if args.test_email:
         return run_test_email(args.config, args.to)
-    if not (args.seminar or "").strip():
+    data = Path(args.raw).parent
+    session = None
+    if args.session:
+        try:
+            session = store.load(data, args.session)
+        except ValueError:
+            pass
+        if session is None:
+            print(f"no such session: {args.session}", file=sys.stderr)
+            return 2
+    elif not (Path(args.raw) / args.date).is_dir():  # not an old date folder
+        same_day = [s.id for s in store.list_sessions(data) if s.id.startswith(f"{args.date}-")]
+        if len(same_day) > 1:
+            print(f"several sessions on {args.date}; pick one with --session: {', '.join(same_day)}", file=sys.stderr)
+            return 2
+        if same_day:
+            session = store.load(data, same_day[0])
+    seminar = args.seminar or (session.seminar if session else "")
+    if not seminar.strip():
         ap.error("--seminar is required")
-    roster, roster_line = resolve_roster(args.seminar, args.roster)
+    roster, roster_line = resolve_roster(seminar, args.roster, data=data)
     print(roster_line)
-    raw_dir = Path(args.raw) / args.date
-    day = datetime.strptime(args.date, "%Y-%m-%d")
-    hh, mm = map(int, args.since.split(":"))
-    since = day.replace(hour=hh, minute=mm, tzinfo=IST)
+    folder = session.id if session else args.date
+    raw_dir = Path(args.raw) / folder
+    tz = zone(session.utc_offset_min) if session else IST
+    default_since = session.started if session and not session.legacy else "19:40"
+    since = parse_since(args.since or default_since, date.fromisoformat(folder[:10]), tz)
     if args.final:
-        out_dir = Path(args.out) if args.out else Path(args.raw).parent / "reports" / args.date
+        out_dir = Path(args.out) if args.out else data / "reports" / folder
         return run_final(raw_dir, since, out_dir, args.email, args.config, args.to, args.no_email, roster,
-                         seminar=args.seminar)
-    uh, um = map(int, args.until.split(":"))
-    until = day.replace(hour=uh, minute=um, tzinfo=IST)
+                         seminar=seminar)
+    until = parse_until(args.until, since)
     out = raw_dir / "dashboard.html"
     while True:
         try:
-            out.write_text(build(raw_dir, since, roster=roster, seminar=args.seminar), encoding="utf-8")
+            out.write_text(build(raw_dir, since, roster=roster, seminar=seminar), encoding="utf-8")
         except Exception:  # keep the live page alive through a bad read or a locked file
             traceback.print_exc()
             if not args.loop:

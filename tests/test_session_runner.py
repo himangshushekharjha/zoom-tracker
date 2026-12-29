@@ -1,0 +1,377 @@
+"""session.py runs one session folder per run. The children here are stand-ins: no Zoom, no network."""
+import importlib.util
+import json
+import os
+import signal
+import sys
+import textwrap
+from argparse import Namespace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import psutil
+import pytest
+
+from tests.test_tools_stop import load
+
+TOOLS = Path(__file__).resolve().parent.parent / "tools"
+sys.path.insert(0, str(TOOLS))
+import session_store as store  # noqa: E402
+from timeutil import IST  # noqa: E402
+
+# Stand-ins note what session.json said while they ran, then wait like the real children do.
+COMMON = """
+import json, os, sys, time
+from pathlib import Path
+
+def arg(name):
+    return sys.argv[sys.argv.index(name) + 1]
+
+def note(folder, who):
+    state = json.loads((folder / "session.json").read_text(encoding="utf-8"))
+    (folder / f"seen_{who}.json").write_text(json.dumps(
+        {"session": state, "argv": sys.argv[1:], "cwd": os.getcwd()}), encoding="utf-8")
+
+def wait_for_stop():
+    deadline = time.monotonic() + 30
+    while not Path(arg("--stop-file")).exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+"""
+RECORD_RAW = """
+folder = Path(arg("--session-dir"))
+note(folder, "raw")
+with open(folder / "panel.jsonl", "a", encoding="utf-8") as f:
+    f.write(json.dumps({"ts": "2026-01-07T10:00:00+00:00", "seminar": folder.name}) + "\\n")
+print("\\u0924 recording", flush=True)
+Path(arg("--stop-file")).write_text("done")
+"""
+RECORD_CHAT = """
+wait_for_stop()
+"""
+DASHBOARD = """
+folder = Path(arg("--raw")) / arg("--session")
+if "--final" in sys.argv:
+    note(folder, "final")
+    raise SystemExit(int((Path(arg("--raw")).parent / "final_rc").read_text()) if
+                     (Path(arg("--raw")).parent / "final_rc").exists() else 0)
+wait_for_stop()
+"""
+
+
+@pytest.fixture
+def runner(tmp_path, monkeypatch):
+    s = load("session")
+    stand_ins = tmp_path / "stand_ins"
+    stand_ins.mkdir()
+    for name, body in (("record_raw", RECORD_RAW), ("record_chat", RECORD_CHAT), ("live_dashboard", DASHBOARD)):
+        (stand_ins / f"{name}.py").write_text(textwrap.dedent(COMMON) + textwrap.dedent(body), encoding="utf-8")
+    monkeypatch.setattr(s, "TOOLS", stand_ins)
+    monkeypatch.chdir(tmp_path)
+    previous = signal.getsignal(signal.SIGINT)
+    yield s
+    signal.signal(signal.SIGINT, previous)
+
+
+def run(s, data, *extra):
+    return s.main(["--data", str(data), "--no-share", "--no-email", *extra])
+
+
+def seen(data, sid, who):
+    return json.loads((store.raw_dir(data, sid) / f"seen_{who}.json").read_text(encoding="utf-8"))
+
+
+def only_session(data):
+    sessions = store.list_sessions(data)
+    assert len(sessions) == 1
+    return sessions[0]
+
+
+def make(data, seminar, *, age=timedelta(hours=1), state="recording", runner_state="dead"):
+    """A session.json as an earlier run would have left it."""
+    s = store.create(data, seminar, datetime.now(IST) - age)
+    s.state = state
+    if runner_state:
+        me = psutil.Process()
+        s.runner_pid = me.pid
+        s.runner_created = me.create_time() - (0 if runner_state == "alive" else 1000)
+    store.save(data, s)
+    return s
+
+
+def exited(data):
+    """The runner ran inside pytest, which is still alive: make its sessions look like the process ended."""
+    for s in store.list_sessions(data):
+        s.runner_created -= 1000
+        store.save(data, s)
+
+
+def test_two_seminars_same_day_do_not_mix(runner, tmp_path):
+    data = tmp_path / "data"
+    assert run(runner, data, "--seminar", "Demo One") == 0
+    exited(data)
+    assert run(runner, data, "--seminar", "Demo Two") == 0
+    folders = sorted(p.name for p in (data / "raw").iterdir())
+    assert len(folders) == 2
+    for folder in folders:
+        lines = (data / "raw" / folder / "panel.jsonl").read_text(encoding="utf-8").splitlines()
+        assert [json.loads(line)["seminar"] for line in lines] == [folder]
+
+
+def test_states_go_recording_finishing_done(runner, tmp_path):
+    data = tmp_path / "data"
+    assert run(runner, Path("data"), "--seminar", "Demo Seminar") == 0  # a relative --data
+    s = only_session(data)
+    during, final = seen(data, s.id, "raw"), seen(data, s.id, "final")
+    assert (during["session"]["state"], during["session"]["ended"]) == ("recording", None)
+    assert during["session"]["runner_pid"] and during["session"]["runner_created"]
+    assert final["session"]["state"] == "finishing" and final["session"]["ended"]
+    assert (s.state, s.seminar, s.utc_offset_min) == ("done", "Demo Seminar", 330)
+    assert Path(during["cwd"]) == data.resolve()
+    argv = during["argv"]
+    assert argv[argv.index("--stop-file") + 1] == str(data.resolve() / "STOP")
+    assert Path(argv[argv.index("--session-dir") + 1]) == store.raw_dir(data.resolve(), s.id)
+    assert "recording" in (store.raw_dir(data, s.id) / "logs" / "record_raw.log").read_text(encoding="utf-8")
+    assert not (data / "STOP").exists()
+
+
+def test_failed_final_report_sets_failed(runner, tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "final_rc").write_text("1")
+    assert run(runner, data, "--seminar", "Demo Seminar") == 0
+    assert only_session(data).state == "failed"
+
+
+def test_session_id_needs_no_seminar_and_reuses_the_folder(runner, tmp_path):
+    data = tmp_path / "data"
+    s = make(data, "Demo Seminar", runner_state=None, age=timedelta(0))  # as the page will create it
+    assert run(runner, data, "--session-id", s.id) == 0
+    done = only_session(data)
+    assert (done.id, done.state) == (s.id, "done")
+    argv = seen(data, s.id, "final")["argv"]
+    assert argv[argv.index("--seminar") + 1] == "Demo Seminar"
+    assert argv[argv.index("--since") + 1] == datetime.fromisoformat(s.started).astimezone(IST).isoformat()
+
+
+@pytest.mark.parametrize("sid", ["2026-01-07-1000-nothing", "../x", "2026-01-07"])
+def test_unknown_or_old_session_id_is_refused(runner, tmp_path, capsys, sid):
+    data = tmp_path / "data"
+    (data / "raw" / "2026-01-07").mkdir(parents=True)  # an old date folder has no session.json to update
+    assert run(runner, data, "--session-id", sid) == 2
+    assert sid in capsys.readouterr().err
+
+
+def test_seminar_or_session_id_is_required(runner, tmp_path):
+    with pytest.raises(SystemExit):
+        run(runner, tmp_path / "data")
+
+
+def test_default_until_is_twelve_hours_after_the_start(runner, tmp_path):
+    data = tmp_path / "data"
+    before = datetime.now(IST)
+    assert run(runner, data, "--seminar", "Demo Seminar") == 0
+    argv = seen(data, only_session(data).id, "raw")["argv"]
+    until = datetime.fromisoformat(argv[argv.index("--until") + 1])
+    assert timedelta(hours=12) - timedelta(seconds=2) <= until - before <= timedelta(hours=12, seconds=30)
+
+
+def test_run_times():
+    s = load("session")
+    now = datetime(2026, 1, 7, 23, 0, tzinfo=IST)
+    since, until = s.run_times(None, "00:30", "2026-01-07T17:30:00+00:00", now)
+    assert until == datetime(2026, 1, 8, 0, 30, tzinfo=IST)            # past midnight
+    assert since.isoformat() == "2026-01-07T23:00:00+05:30"            # the start, in the session's zone
+    since, until = s.run_times("22:45", None, "2026-01-07T17:30:00+00:00", now)
+    assert since == datetime(2026, 1, 7, 22, 45, tzinfo=IST) and until == now + timedelta(hours=12)
+    after = datetime(2026, 1, 8, 0, 10, tzinfo=IST)                    # resumed just after midnight
+    since, _ = s.run_times("23:50", None, "2026-01-07T18:35:00+00:00", after)  # started 00:05
+    assert since == datetime(2026, 1, 7, 23, 50, tzinfo=IST)
+
+
+def test_resume_only_when_runner_is_dead_same_seminar_and_recent(tmp_path):
+    session = load("session")
+    now = datetime.now(IST)
+
+    def pick(data, seminar="Demo Seminar"):
+        found = session.resumable(store.list_sessions(data), seminar, now)
+        return found.id if found else None
+
+    a = tmp_path / "a"
+    s = make(a, "Demo Seminar")
+    assert pick(a) == s.id and pick(a, "demo seminar") == s.id and pick(a, "Other Seminar") is None
+    for name, kwargs in (("b", {"runner_state": "alive"}), ("c", {"age": timedelta(hours=12, minutes=1)}),
+                         ("d", {"state": "done"}), ("e", {"state": "finishing"})):
+        make(tmp_path / name, "Demo Seminar", **kwargs)
+        assert pick(tmp_path / name) is None, name
+    make(tmp_path / "f", "Demo Seminar", age=timedelta(hours=2))        # an older cut-off run...
+    make(tmp_path / "f", "Demo Seminar", state="done")                  # ...behind a finished one
+    assert pick(tmp_path / "f") is None
+
+
+def test_a_cut_off_session_is_continued(runner, tmp_path):
+    data = tmp_path / "data"
+    s = make(data, "Demo Seminar")
+    assert run(runner, data, "--seminar", "Demo Seminar") == 0
+    done = only_session(data)
+    assert (done.id, done.state, done.started) == (s.id, "done", s.started)
+
+
+@pytest.mark.parametrize("state,runner_state,age", [
+    ("recording", "alive", timedelta(hours=1)),
+    ("finishing", "alive", timedelta(hours=1)),
+    ("done", "alive", timedelta(hours=1)),            # still holding its share link
+    ("recording", None, timedelta(seconds=5)),        # starting: no pid yet
+])
+def test_refuses_while_another_runner_is_alive(runner, tmp_path, capsys, state, runner_state, age):
+    data = tmp_path / "data"
+    make(data, "Other Seminar", state=state, runner_state=runner_state, age=age)
+    (data / "STOP").write_text("meant for the other run")
+    assert run(runner, data, "--seminar", "Demo Seminar") == 3
+    assert "already recording Other Seminar" in capsys.readouterr().err
+    assert len(list((data / "raw").iterdir())) == 1 and (data / "STOP").exists()
+
+
+def test_refuses_to_start_a_session_that_is_already_running(runner, tmp_path):
+    data = tmp_path / "data"
+    s = make(data, "Demo Seminar", runner_state="alive")
+    assert run(runner, data, "--session-id", s.id) == 3
+
+
+def test_a_start_that_never_got_a_pid_does_not_block(runner, tmp_path):
+    data = tmp_path / "data"
+    old = make(data, "Demo Seminar", runner_state=None, age=timedelta(seconds=31))
+    assert run(runner, data, "--seminar", "Demo Seminar") == 0
+    assert only_session(data).id == old.id             # over 30 s: cut off, so it is continued
+
+
+def test_locked_session_file_is_not_taken_as_idle(runner, tmp_path, capsys, monkeypatch):
+    data = tmp_path / "data"
+    s = make(data, "Other Seminar", runner_state="alive")
+    real = Path.read_text
+
+    def locked(self, *a, **kw):
+        if self.name == "session.json" and self.parent.name == s.id:
+            raise PermissionError("locked")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    assert run(runner, data, "--seminar", "Demo Seminar") == 3
+    assert s.id in capsys.readouterr().err
+    assert len(list((data / "raw").iterdir())) == 1
+
+
+def test_pc_is_kept_awake_while_running(runner, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner, "set_execution_state", lambda flags: calls.append(flags) or 1)
+    assert run(runner, tmp_path / "data", "--seminar", "Demo Seminar") == 0
+    assert calls == [0x80000003, 0x80000000]
+
+
+def test_keep_awake_failure_is_logged_not_fatal(runner, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runner, "set_execution_state", lambda flags: 0)
+    assert run(runner, tmp_path / "data", "--seminar", "Demo Seminar") == 0
+    assert "could not keep the PC awake" in capsys.readouterr().out
+    assert only_session(tmp_path / "data").state == "done"
+
+
+def test_children_have_no_console_window():
+    import subprocess
+    s = load("session")
+    assert s.CHILD_FLAGS == s.NEW_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def test_child_commands_use_session_dir_and_iso_until():
+    s = load("session")
+    args = Namespace(seminar="Demo Seminar", session_id="2026-01-07-2300-demo-seminar", raw="data/raw",
+                     since="2026-01-07T23:00:00+05:30", until="2026-01-08T00:30:00+05:30", stop_file="x",
+                     python="py", loop=60.0, config="config.toml")
+    by = dict(s.child_commands(args))
+    for name in ("record_raw", "record_chat"):
+        cmd = by[name]
+        assert Path(cmd[cmd.index("--session-dir") + 1]) == Path("data/raw/2026-01-07-2300-demo-seminar")
+    live = by["live_dashboard"]
+    assert live[live.index("--session") + 1] == args.session_id
+    for cmd in by.values():
+        assert datetime.fromisoformat(cmd[cmd.index("--until") + 1]).utcoffset() is not None
+    final = s.final_command(args)
+    assert final[final.index("--session") + 1] == args.session_id
+    assert final[final.index("--since") + 1] == args.since
+
+
+# ---- live_dashboard.py: which folder it opens ---------------------------------------------------
+
+ld = load("live_dashboard")
+ITEMS = ["Ann Demo, Video off, Audio muted", "Bob Demo, Video on, Audio muted"]
+
+
+def record(data, sid, ts="2026-01-07T10:00:00+00:00"):
+    (store.raw_dir(data, sid) / "panel.jsonl").write_text(
+        json.dumps({"ts": ts, "status": "ok", "items": ITEMS, "expected": 2}) + "\n", encoding="utf-8")
+
+
+def final(data, *extra):
+    return ld.main(["--final", "--raw", str(data / "raw"), "--no-email", "--config", str(data / "none.toml"), *extra])
+
+
+def people(data, sid):
+    return (data / "reports" / sid / "people.csv").read_text(encoding="utf-8-sig")
+
+
+def test_date_with_two_sessions_lists_ids(tmp_path, capsys):
+    data = tmp_path / "data"
+    now = datetime(2026, 1, 7, 15, 0, tzinfo=IST)
+    ids = [store.create(data, name, now).id for name in ("Demo One", "Demo Two")]
+    assert final(data, "--date", "2026-01-07", "--seminar", "Demo One") == 2
+    err = capsys.readouterr().err
+    assert all(i in err for i in ids)
+    assert not (data / "reports").exists()
+
+
+def test_date_opens_the_only_session_of_that_day(tmp_path, capsys):
+    data = tmp_path / "data"
+    sid = store.create(data, "Demo Seminar", datetime(2026, 1, 7, 15, 0, tzinfo=IST)).id
+    record(data, sid)
+    (data / "rosters").mkdir()
+    (data / "rosters" / "demo-seminar.csv").write_text(
+        "group,communicator,name,role,aliases,listed\n,,Cy Demo,member,,yes\n", encoding="utf-8")
+    assert final(data, "--date", "2026-01-07") == 0                     # seminar and since come from the session
+    assert "Ann Demo" in people(data, sid)
+    assert str(data / "rosters" / "demo-seminar.csv") in capsys.readouterr().out
+
+
+def test_old_date_folder_still_opens(tmp_path):
+    data = tmp_path / "data"
+    (data / "raw" / "2026-01-07").mkdir(parents=True)
+    record(data, "2026-01-07", ts="2026-01-07T14:30:00+00:00")           # 20:00 IST, after the 19:40 default
+    store.create(data, "Demo Seminar", datetime(2026, 1, 7, 21, 0, tzinfo=IST))
+    assert final(data, "--date", "2026-01-07", "--seminar", "Demo Seminar") == 0
+    assert "Ann Demo" in people(data, "2026-01-07")
+
+
+def test_session_option_takes_iso_times_past_midnight(tmp_path):
+    data = tmp_path / "data"
+    sid = store.create(data, "Demo Seminar", datetime(2026, 1, 7, 23, 0, tzinfo=IST)).id
+    record(data, sid, ts="2026-01-07T19:00:00+00:00")                    # 00:30 the next day
+    assert final(data, "--session", sid, "--since", "2026-01-07T23:00:00+05:30") == 0
+    assert "Ann Demo" in people(data, sid)
+
+
+def test_unknown_session_is_refused(tmp_path, capsys):
+    assert final(tmp_path / "data", "--session", "2026-01-07-1500-none", "--seminar", "Demo Seminar") == 2
+    assert "2026-01-07-1500-none" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("until,rounds", [("00:30", 2), ("2000-01-01T00:00:00+00:00", 1)])
+def test_live_loop_until_may_be_past_midnight(tmp_path, monkeypatch, until, rounds):
+    data = tmp_path / "data"
+    sid = store.create(data, "Demo Seminar", datetime.now(IST)).id
+    built = []
+    monkeypatch.setattr(ld, "build", lambda *a, **kw: built.append(a) or "page")
+    stop = data / "STOP"
+    monkeypatch.setattr(ld.time, "sleep", lambda s: stop.write_text("x"))
+    start = (datetime.now(IST) + timedelta(minutes=-1)).isoformat()
+    if until == "00:30":
+        until = f"{datetime.now(IST) - timedelta(minutes=5):%H:%M}"      # earlier than since: means tomorrow
+    assert ld.main(["--raw", str(data / "raw"), "--session", sid, "--since", start, "--until", until,
+                    "--loop", "1", "--stop-file", str(stop)]) == 0
+    assert len(built) == rounds
