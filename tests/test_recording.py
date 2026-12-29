@@ -23,6 +23,8 @@ import session_store as store  # noqa: E402
 
 NOW = datetime(2026, 1, 7, 15, 0, tzinfo=timezone.utc)
 STOPPED = "Recording has stopped. Press Stop, then Start again."
+STILL_TRYING = "Zoom is slow to read. Still trying."
+HIDDEN = "Zoom's list is open but hides people. Clear its search box and open the 'Joined' section."
 CLOSED = "Not recording: the Participants list is closed. Open it in Zoom."
 UNREADABLE = "Not recording: Zoom can't be read. Check that Zoom is open and not minimised."
 ROOMS_TIP = "Breakout rooms seem to be open. In Zoom, open Breakout Rooms and expand every room."
@@ -173,7 +175,7 @@ def test_stop_finishes_and_builds(data, recorders):
     wait_until(lambda: rec.status(s.id, datetime.now(timezone.utc))["last_good"])
     status = rec.status(s.id, datetime.now(timezone.utc))
     assert set(status) == {"id", "seminar", "state", "elapsed_s", "here_now", "joined", "not_joined", "last_good",
-                           "alert", "tip", "until"}
+                           "alert", "tip", "stops", "until"}
     assert (status["id"], status["seminar"], status["state"], status["until"]) == (
         s.id, "Demo Seminar", "recording", until)
     assert status["here_now"] is None and status["joined"] is None and status["alert"] is None
@@ -340,11 +342,9 @@ def test_alert_after_two_minutes(tmp_path, age, alert):
 
 
 @pytest.mark.parametrize("records,alert", [
-    ([read_at(300), read_at(5, "panel_collapsed")], CLOSED),
+    ([read_at(300), read_at(5, "panel_collapsed")], HIDDEN),
     ([read_at(300), read_at(5, "error")], UNREADABLE),
     ([read_at(300), read_at(5, "something new")], UNREADABLE),
-    ([read_at(300)], STOPPED),                              # the recorder writes nothing any more
-    ([], STOPPED),
 ])
 def test_alert_says_what_is_wrong(tmp_path, records, alert):
     jl(tmp_path / "panel.jsonl", records)
@@ -352,8 +352,8 @@ def test_alert_says_what_is_wrong(tmp_path, records, alert):
 
 
 def test_the_two_minutes_count_from_the_start_too(tmp_path):
-    assert recording.health(tmp_path, NOW - timedelta(seconds=119), NOW)["alert"] is None
-    assert recording.health(tmp_path, NOW - timedelta(seconds=121), NOW)["alert"] == STOPPED
+    assert recording.health(tmp_path, NOW - timedelta(seconds=119), NOW)["tip"] is None
+    assert recording.health(tmp_path, NOW - timedelta(seconds=121), NOW)["tip"] == STILL_TRYING
 
 
 def test_truncated_last_line_is_ignored(tmp_path):

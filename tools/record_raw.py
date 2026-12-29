@@ -26,11 +26,13 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rawnames import in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
+from rawnames import good_read, in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
 from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 HEADER_RE = r"^Participants\s*\(\d+\)"
+MEETING_TITLES = ("Zoom Meeting", "Zoom Webinar")
+HOME_TITLES = {"Zoom", "Zoom Workplace"}
 
 
 def stop_requested(path) -> bool:
@@ -41,6 +43,17 @@ def stop_requested(path) -> bool:
 def zoom_windows():
     pids = {p.pid for p in psutil.process_iter(["name"]) if (p.info["name"] or "").lower().startswith("zoom")}
     return [w for w in auto.GetRootControl().GetChildren() if w.ProcessId in pids]
+
+
+def window_problem(windows) -> str | None:
+    """Why the list can't be read, from the window titles alone: "minimised", "ended" (no sign of a meeting), or
+    None if neither is sure. Looks only; touches nothing."""
+    titles = [w.Name or "" for w in windows]
+    inside = [w for w, t in zip(windows, titles)
+              if any(m in t for m in MEETING_TITLES) or t.startswith("Participants")]
+    if any(auto.IsIconic(w.NativeWindowHandle) for w in inside):
+        return "minimised"
+    return "ended" if all(not t or t in HOME_TITLES for t in titles) else None
 
 
 def list_items(lst):
@@ -288,10 +301,18 @@ def tiles_loop(out_dir: Path, tiles_interval: float, rooms_interval: float, stop
 def panel_step(out_dir: Path, verbose: bool, last_status):
     p_start = time.monotonic()
     ts = _now_ts()
+    windows = []
     try:
-        panel = read_panel(zoom_windows())
+        windows = zoom_windows()
+        panel = read_panel(windows)
     except Exception as e:
         panel = {"status": "error", "error": f"{type(e).__name__}: {e}", "items": []}
+    if not good_read(panel):
+        try:
+            if why := window_problem(windows or zoom_windows()):
+                panel["zoom"] = why
+        except Exception:  # windows come and go: the read is kept without a reason
+            pass
     panel.update(ts=ts, read_s=round(time.monotonic() - p_start, 3))
     append(out_dir / "panel.jsonl", panel)
     if panel["status"] != last_status or verbose:

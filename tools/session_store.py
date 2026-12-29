@@ -41,7 +41,9 @@ class Session:
     runner_pid: int | None = None
     runner_created: float | None = None
     until: str | None = None           # the stop time "HH:MM" the page was given
-    launched: str | None = None        # ISO UTC: when the page last started a runner to carry this one on
+    launched: str | None = None        # ISO UTC: when this run of the recording began
+    gave_up: dict | None = None        # {part: ISO UTC} parts that stopped after their restarts
+    slept: list | None = None          # [[from, to]] ISO UTC: the runner saw the PC asleep
     legacy: bool = False               # an old date folder without session.json; never written to disk
 
 

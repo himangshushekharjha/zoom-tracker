@@ -9,7 +9,7 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from record_raw import read_panel, zoom_windows  # noqa: E402
+from record_raw import HOME_TITLES, MEETING_TITLES, read_panel, zoom_windows  # noqa: E402
 
 MESSAGES = {
     "no_zoom": "Open the Zoom app and join your meeting.",
@@ -19,8 +19,6 @@ MESSAGES = {
     "language": "Zoom is open, but its text can't be read. Zoom's language must be English.",
     "ready": "Zoom is ready.",
 }
-MEETING_TITLES = ("Zoom Meeting", "Zoom Webinar")
-HOME_TITLES = {"Zoom", "Zoom Workplace"}
 
 
 def _is_meeting(title: str) -> bool:
