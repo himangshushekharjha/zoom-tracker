@@ -178,7 +178,6 @@ def test_stop_finishes_and_builds(data, recorders):
     with pytest.raises(recording.Busy):
         rec.finish(s.id)                                   # it is still recording
     rec.stop(s.id)
-    assert (store.raw_dir(data, s.id) / "STOP").exists()
     wait_until(lambda: state(data, s.id) == "done")
     argv = finals(data)[0]
     assert argv[argv.index("--session") + 1] == s.id and "--no-email" in argv
@@ -405,9 +404,9 @@ def command_line(tools, data, recorders):
     """Start session.py as a person would: its STOP file is <data>/STOP."""
     started = []
 
-    def start(seminar="Terminal Seminar"):
+    def start(seminar="Terminal Seminar", script="session.py"):
         with open(data / "terminal.log", "a") as log:
-            proc = subprocess.Popen([sys.executable, str(tools / "session.py"), "--data", str(data), "--seminar",
+            proc = subprocess.Popen([sys.executable, str(tools / script), "--data", str(data), "--seminar",
                                      seminar, "--no-share", "--no-email"], stdout=log, stderr=subprocess.STDOUT)
         started.append(proc)
 
@@ -436,27 +435,72 @@ def test_stop_ends_a_command_line_session(data, recorders, command_line):
     wait_until(lambda: state(data, s.id) == "done")
 
 
+def test_the_stop_script_stops_a_page_session(data, recorders):
+    s = recorders().start("Demo Seminar", None)
+    (data / "STOP").write_text("stop requested")             # what tools\\stop_session.ps1 does
+    wait_until(lambda: state(data, s.id) == "done")
+
+
 @pytest.mark.parametrize("later", ["page", "command line"])
 def test_a_left_over_stop_does_not_stop_the_next_session(data, recorders, command_line, later):
     rec = recorders()
-    first = rec.start("Demo Seminar", None)
-    rec.stop(first.id)
-    wait_until(lambda: not store.runner_alive(store.load(data, first.id)))
-    assert (data / "STOP").exists()                          # the page's runner does not use it up
+    (data / "STOP").write_text("left over")
     s = rec.start("Next Seminar", None) if later == "page" else command_line()
     assert still_recording(rec, data, s.id)
 
 
 def test_stop_on_an_old_session_leaves_the_running_one_alone(data, recorders, command_line):
     rec = recorders()
-    old = make_session(data, state="done")
+    old = [make_session(data, state=x) for x in ("done", "failed", "finishing", "recording")]  # their runners are gone
     s = command_line()
-    rec.stop(old.id)
+    for o in old:
+        rec.stop(o.id)
     assert not (data / "STOP").exists()
     assert still_recording(rec, data, s.id)
 
 
-def test_stop_writes_both_files_when_the_session_cannot_be_read(data, recorders, monkeypatch):
+# The real runner, held for a while where a session exists but has no runner_pid yet.
+SLOW = """
+import sys, time
+import session
+
+create = session.store.create
+
+def slow_create(*args):
+    made = create(*args)
+    time.sleep(2)
+    return made
+
+session.store.create = slow_create
+session.end_children_with_this_process()
+if "--session-id" in sys.argv:
+    time.sleep(2)
+raise SystemExit(session.main())
+"""
+
+
+@pytest.mark.parametrize("by", ["page", "command line"])
+def test_stop_while_a_session_is_starting_is_not_lost(tools, data, recorders, command_line, by):
+    (tools / "slow.py").write_text(SLOW, encoding="utf-8")
+    rec = recorders(tools / "slow.py" if by == "page" else None)
+    starting = threading.Thread(target=(lambda: rec.start("Demo Seminar", None)) if by == "page"
+                                else (lambda: command_line("Demo Seminar", "slow.py")))
+    starting.start()
+    s = wait_until(rec.active)
+    assert s.runner_pid is None
+    rec.stop(s.id)
+    starting.join(timeout=30)
+    wait_until(lambda: state(data, s.id) == "done", 15)
+
+
+def test_stop_says_so_when_a_start_gets_nowhere(data, recorders, monkeypatch):
+    s = make_session(data, runner=None, age=timedelta(seconds=1))
+    monkeypatch.setattr(recording, "START_TIMEOUT", 0.2)
+    with pytest.raises(RuntimeError, match="still starting"):
+        recorders().stop(s.id)
+
+
+def test_stop_is_written_when_the_session_cannot_be_read(data, recorders, monkeypatch):
     s = make_session(data, runner="alive")
     real = Path.read_text
 
@@ -467,4 +511,24 @@ def test_stop_writes_both_files_when_the_session_cannot_be_read(data, recorders,
 
     monkeypatch.setattr(Path, "read_text", locked)
     recorders().stop(s.id)
-    assert (data / "STOP").exists() and (store.raw_dir(data, s.id) / "STOP").exists()
+    assert (data / "STOP").exists()
+
+
+def test_the_pages_stop_time_reaches_the_runner(tmp_path, data, recorders):
+    (tmp_path / "runner.py").write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\nraise SystemExit(1)\n",
+                                        encoding="utf-8")
+    with pytest.raises(RuntimeError) as failed:              # the error is the runner's last line
+        recorders(tmp_path / "runner.py").start("Demo Seminar", "23:45")
+    argv = json.loads(str(failed.value))
+    assert argv[argv.index("--until") + 1] == "23:45"
+
+
+@pytest.mark.parametrize("state_,in_report,here", [("done", True, 7), ("done", False, 3), ("failed", True, 3)])
+def test_a_finished_session_shows_the_reports_counts(data, recorders, state_, in_report, here):
+    s = make_session(data, state=state_)
+    live = {"here_now": 3, "zoom_people": [], "listed": {"joined": 1, "total": 2}}
+    (store.raw_dir(data, s.id) / "live.json").write_text(json.dumps(live), encoding="utf-8")
+    if in_report:
+        store.report_dir(data, s.id).mkdir(parents=True)
+        (store.report_dir(data, s.id) / "live.json").write_text(json.dumps(dict(live, here_now=7)), encoding="utf-8")
+    assert recorders().status(s.id, datetime.now(timezone.utc))["here_now"] == here

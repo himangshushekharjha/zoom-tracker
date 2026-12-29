@@ -106,11 +106,14 @@ def health(session_dir: Path, started: datetime, now: datetime) -> dict:
     return {"last_good": good[1]["ts"] if good else None, "alert": alert, "tip": tip}
 
 
-def _counts(root: Path, sid: str) -> dict:
-    """here_now, joined and not_joined from live.json. With a class list, joined and not_joined are the
+def _counts(root: Path, sid: str, state: str) -> dict:
+    """here_now, joined and not_joined from live.json, a finished session's from beside its report. With a class list, joined and not_joined are the
     dashboard's counts of the people on it; without one, joined counts Zoom names and not_joined is unknown."""
+    path = store.report_dir(root, sid) / "live.json"
+    if state != "done" or not path.exists():
+        path = store.raw_dir(root, sid) / "live.json"
     try:
-        live = json.loads((store.raw_dir(root, sid) / "live.json").read_text(encoding="utf-8"))
+        live = json.loads(path.read_text(encoding="utf-8"))
         here = live["here_now"]
         names = sum(1 for p in live["zoom_people"] if p["joined"])
     except (OSError, ValueError, KeyError, TypeError):
@@ -184,7 +187,7 @@ class Recorder:
         log_path = folder / "logs" / "runner.log"
         log_path.parent.mkdir(exist_ok=True)
         command = [self.python, "-u", str(self.runner), "--data", str(self.root), "--session-id", s.id,
-                   "--stop-file", str(folder / "STOP"), "--no-share", "--no-email"]
+                   "--no-share", "--no-email"]
         if s.until:
             command += ["--until", s.until]
         proc, problem = None, ""
@@ -217,17 +220,22 @@ class Recorder:
         raise (Busy if proc and proc.returncode == 3 else RuntimeError)(said)
 
     def stop(self, sid: str) -> None:
-        """A command-line session watches <data>/STOP, not its own folder, so that is written too, but only for
-        the session being recorded: a late Stop on an old one must not end another. Page runners never read
-        <data>/STOP, and a command-line run removes a left-over one as it starts."""
-        (store.raw_dir(self.root, sid) / "STOP").write_text("stop requested\n", encoding="utf-8")
+        """Ask the recording to stop, if `sid` is it. There is one stop file, <data>/STOP, for the page's sessions,
+        the command line's and tools\\stop_session.ps1: only one recording runs at a time."""
+        deadline = time.monotonic() + START_TIMEOUT
         try:
             s = self._load(sid)
-            recording = s.state == "recording" and store.runner_alive(s)
-        except OSError:  # unreadable: Stop must not fail silently
-            recording = True
-        if recording:
-            (self.root / "STOP").write_text("stop requested\n", encoding="utf-8")
+            # a runner removes a left-over STOP before it saves its pid: one written earlier would be lost
+            while s.state == "recording" and s.runner_pid is None and _running(s, datetime.now(timezone.utc)):
+                if time.monotonic() > deadline:
+                    raise RuntimeError("the recording is still starting; press Stop again")
+                time.sleep(0.05)
+                s = self._load(sid)
+            if s.state != "recording" or not store.runner_alive(s):
+                return
+        except OSError:  # unreadable: failing to stop is worse than a stray STOP file
+            pass
+        (self.root / "STOP").write_text("stop requested\n", encoding="utf-8")
 
     def active(self) -> Session | None:
         """The session being recorded or finished. OSError if a session cannot be read: it may be that one."""
@@ -305,6 +313,7 @@ class Recorder:
         else:
             last = _tail(folder / "panel.jsonl").newest
             end = last[0] if not running and last else now
-        return {"id": s.id, "seminar": s.seminar, "state": "finishing" if building else s.state,
-                "elapsed_s": max(0, int((end - started).total_seconds())), **_counts(self.root, sid),
+        state = "finishing" if building else s.state
+        return {"id": s.id, "seminar": s.seminar, "state": state,
+                "elapsed_s": max(0, int((end - started).total_seconds())), **_counts(self.root, sid, state),
                 "last_good": watched["last_good"], "alert": alert, "tip": tip, "until": s.until}
