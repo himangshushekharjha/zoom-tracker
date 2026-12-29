@@ -7,7 +7,9 @@
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere}
 .top{max-width:720px;margin:0 auto;padding:20px 20px 0;font-size:14px;font-weight:600;color:var(--text2)}
 .page{max-width:720px;margin:0 auto;padding:8px 20px 64px}
-section{display:flex;flex-direction:column;gap:20px}
+#page,#steps{display:flex;flex-direction:column;gap:20px}
+.box{display:flex;flex-direction:column;gap:16px}
+.box>button{align-self:flex-start}
 h1{margin:8px 0 0;font-size:28px;line-height:1.2;letter-spacing:-.01em}
 h2{margin:0;font-size:18px}
 h2.head{margin-top:16px}
@@ -33,9 +35,8 @@ button,.button{display:inline-flex;align-items:center;justify-content:center;min
 .second{background:var(--surface);color:var(--accent)}
 .danger{background:var(--danger);border-color:var(--danger);color:var(--onaccent)}
 .quiet{background:var(--surface);border-color:var(--field);color:var(--danger)}
-.link{background:none;border:0;color:var(--accent);text-decoration:underline;padding:8px 4px;align-self:flex-start}
+.link{background:none;border:0;color:var(--accent);text-decoration:underline;padding:8px 4px}
 .big{min-height:52px;padding:12px 28px;font-size:17px}
-section>button,.card>button{align-self:flex-start}
 button:disabled{background:var(--border);border-color:var(--border);color:var(--text2);cursor:default}
 .link:disabled{background:none}
 a{color:var(--accent)}
@@ -47,18 +48,26 @@ a.main{color:var(--onaccent)}
 .error{color:var(--danger);font-weight:600}
 .problem{max-width:680px;margin:12px auto 0;padding:14px 18px;border:2px solid var(--danger);border-radius:10px;background:var(--dangerbg);color:var(--danger);font-weight:600}
 @media (max-width:720px){.problem{margin:12px 20px 0}}
-.banner{padding:20px;border-radius:12px;background:var(--danger);color:var(--onaccent);display:flex;flex-direction:column;gap:4px}
-.banner h1{margin:0;font-size:36px;display:flex;align-items:center;gap:14px}
+.banner{padding:20px;border-radius:12px;border:4px solid var(--danger);background:var(--danger);color:var(--onaccent);display:flex;flex-direction:column;gap:4px}
+.banner h2,.big-head{margin:0;font-size:32px;line-height:1.2;display:flex;align-items:center;gap:14px}
 .dot{width:18px;height:18px;border-radius:50%;background:var(--onaccent);flex:none}
+/* not recording: another shape, not only another colour */
+.banner.off{border-style:dashed;background:var(--dangerbg);color:var(--text)}
+.banner.off h2{color:var(--danger)}
+.banner.off .dot{background:none;border:4px solid var(--danger)}
 .alert{padding:16px 18px;border:2px solid var(--danger);border-radius:10px;background:var(--dangerbg);color:var(--danger);font-weight:600;font-size:18px}
 .tip{padding:14px 18px;border:1px solid var(--warn);border-radius:10px;background:var(--warnbg);color:var(--warntext)}
-.stats{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}
-.stats div{padding:14px 16px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
+.stats{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
+.stats div{padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
 dt{font-size:14px;color:var(--text2)}
-dd{margin:0;font-size:30px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums}
+dd{margin:0;white-space:nowrap;font-size:26px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums}
 .confirm{border-color:var(--danger)}
 .notice{margin-bottom:12px;padding:16px 18px;border:2px solid var(--warn);border-radius:12px;background:var(--warnbg);color:var(--warntext);display:flex;flex-direction:column;align-items:flex-start;gap:10px}
 #notices:empty{display:none}
 .sessions{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .sessions li{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .sessions .title{font-weight:600}
+.sessions li.news{border:3px solid var(--good)}
+.sessions li.news.bad{border-color:var(--danger)}
+.news .headline{font-size:20px;font-weight:700;color:var(--good)}
+.news.bad .headline{color:var(--danger)}

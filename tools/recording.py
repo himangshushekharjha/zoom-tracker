@@ -106,6 +106,12 @@ def health(session_dir: Path, started: datetime, now: datetime) -> dict:
     return {"last_good": good[1]["ts"] if good else None, "alert": alert, "tip": tip}
 
 
+def last_read(session_dir: Path) -> datetime | None:
+    """When the Participants list was last looked at, well or not."""
+    newest = _tail(session_dir / "panel.jsonl").newest
+    return newest[0] if newest else None
+
+
 def _counts(root: Path, sid: str, state: str) -> dict:
     """here_now, joined and not_joined from live.json, a finished session's from beside its report. With a class list, joined and not_joined are the
     dashboard's counts of the people on it; without one, joined counts Zoom names and not_joined is unknown."""
@@ -324,6 +330,8 @@ class Recorder:
             last = _tail(folder / "panel.jsonl").newest
             end = last[0] if not running and last else now
         state = "finishing" if building else s.state
+        if state == "recording" and s.runner_pid is None and running:
+            state = "starting"
         return {"id": s.id, "seminar": s.seminar, "state": state,
                 "elapsed_s": max(0, int((end - started).total_seconds())), **_counts(self.root, sid, state),
                 "last_good": watched["last_good"], "alert": alert, "tip": tip, "until": s.until}

@@ -94,6 +94,13 @@ def test_every_id_the_script_uses_is_on_the_page():
     assert used and used <= set(ids), used - set(ids)
 
 
+def test_one_page_in_a_fixed_order():
+    page = read("index.html")
+    assert 'id="view-' not in page
+    places = [page.index(f'id="{i}"') for i in ("notices", "seminar", "paste", "zoom", "locked", "action", "past")]
+    assert places == sorted(places)
+
+
 def _luminance(colour):
     parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
     r, g, b = [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
@@ -106,7 +113,8 @@ def test_one_light_look_with_readable_text():
     colours = dict(re.findall(r"--([\w-]+):\s*(#[0-9A-Fa-f]{6})", css))
     pairs = [(text, ground) for text in ("text", "text2", "muted", "accent", "good", "danger")
              for ground in ("bg", "surface")]
-    pairs += [("onaccent", "accent"), ("onaccent", "danger"), ("warntext", "warnbg"), ("danger", "dangerbg")]
+    pairs += [("onaccent", "accent"), ("onaccent", "danger"), ("warntext", "warnbg"), ("danger", "dangerbg"),
+              ("text", "dangerbg")]
     for text, ground in pairs:
         high, low = sorted((_luminance(colours[text]), _luminance(colours[ground])), reverse=True)
         assert (high + 0.05) / (low + 0.05) >= 4.5, (text, ground)

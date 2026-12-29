@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -34,6 +34,7 @@ from timeutil import zone  # noqa: E402
 MAX_BODY = 8 * 1024 * 1024
 MAX_SEMINAR = 100
 WATCH_EVERY = 2.0  # s between looks at whether the Zoom check must pause
+JUST_STOPPED = timedelta(hours=1)  # how long a recording that stopped by itself is worth carrying on
 PAGE_FILES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
               "/app.js": ("app.js", "text/javascript")}
 PAGE_CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -133,14 +134,30 @@ def _active_status(app) -> dict | None:
         return None  # deleted since it was found
 
 
+def _failed_start(root: Path, s) -> bool:
+    """Nothing was recorded: there is nothing to build, open or show."""
+    return s.state == "failed" and not (store.raw_dir(root, s.id) / "panel.jsonl").exists()
+
+
+def _stopped_by_itself(app, interrupted: list, sessions: list) -> bool:
+    """The last recording was cut off a short while ago, without Stop (which would have left it "finishing")."""
+    newest = next((s for s in sessions if not _failed_start(app.root, s)), None)
+    if not newest or newest.state != "recording" or newest.id not in {s.id for s in interrupted}:
+        return False
+    last = recording.last_read(store.raw_dir(app.root, newest.id)) or datetime.fromisoformat(newest.started)
+    return datetime.now(timezone.utc) - last < JUST_STOPPED
+
+
 def get_state(app, query, body):
     try:
         active = _active_status(app)
         sessions = session.readable_sessions(app.root)
+        interrupted = app.recorder.interrupted()
         return {
             "zoom": app.checker.latest(),
             "active": active,
-            "interrupted": [_summary(s, "interrupted") for s in app.recorder.interrupted()],
+            "interrupted": [_summary(s, "interrupted") for s in interrupted],
+            "stopped": not active and _stopped_by_itself(app, interrupted, sessions),
             "seminars": _seminar_names(app, sessions),
             "last_seminar": next((s.seminar for s in sessions if s.seminar.strip()), None),
         }
@@ -159,6 +176,8 @@ def get_sessions(app, query, body):
         if not store.raw_dir(app.root, s.id).exists():  # deleted since it was listed
             continue
         state = "finishing" if app.recorder.building(s.id) else "interrupted" if s.id in interrupted else s.state
+        if state == "failed" and _failed_start(app.root, s):
+            continue
         files = {kind: _report_file(app.root, s.id, kind) is not None for kind in ("html", "xlsx", "live")}
         found.append({**_summary(s, state), "files": files})
     return {"sessions": found}

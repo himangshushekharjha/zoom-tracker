@@ -5,17 +5,15 @@ const POLL_MS = 3000;
 const MAX_FILE = 5 * 1024 * 1024;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const GONE = "Zoom Tracker isn't running. Open it from its icon. If you were recording, it is still going.";
-const TITLES = {home: 'Zoom Tracker', recording: 'Recording - Zoom Tracker', building: 'Building your report - Zoom Tracker',
-  finished: 'Your report is ready - Zoom Tracker', failed: "The report couldn't be built - Zoom Tracker"};
-
 const $ = (id) => document.getElementById(id);
 
 const ui = {
   state: null,       // the last good /api/state
   sessions: null,    // the last good /api/sessions
-  watch: sessionStorage.getItem('watch'),  // the recording whose report this tab is waiting for or showing
-  view: null,
-  looked: false,     // the first look for a report already being built
+  watch: sessionStorage.getItem('watch'),  // the last recording, or one being finished: its row is highlighted
+  mode: 'idle',      // of the action box: idle, starting, recording, building
+  alarm: false,      // the box says something went wrong
+  news: '',          // the highlighted row already brought into view
   problem: '',
   starting: false, startedId: null, startError: '',
   confirmStop: false, stopping: null, stopError: '',
@@ -24,7 +22,8 @@ const ui = {
 };
 // The class list: what is saved for `savedFor`, and the draft not yet saved.
 const list = {savedFor: null, saved: 0, asking: null, changing: false, preview: null, pending: false, saving: false,
-  error: '', seq: 0, file: ''};  // file: the uploaded file the preview came from
+  error: '', seq: 0, file: '',   // file: the uploaded file the preview came from
+  ticket: 0, lookupError: ''};   // only the newest look for a saved list counts
 
 // ---- the server ------------------------------------------------------------------------------------
 
@@ -69,35 +68,45 @@ async function post(url, body) {
 let timer = null, polling = false, again = false;
 let generation = 0;  // goes up with every action; an answer asked for before it is out of date
 
+// What to say at the top about a failed read; "busy saving" keeps quiet and shows what was there.
+function said(e) {
+  if (e.retry) return '';
+  return e.status === 403 ? e.message + ' If you were recording, it is still going.' : e.message;
+}
+
 async function poll() {
   if (polling) { again = true; return; }
   polling = true;
   clearTimeout(timer);
   const asked = generation;
-  let state = null, sessions = null, problem = '';
   try {
-    for (const read of [async () => { state = await get('/api/state'); },
-      async () => { sessions = (await get('/api/sessions')).sessions; }]) {
+    let state = null, sessions = null, problem = '', answered = true;
+    try {
+      state = await get('/api/state');
+    } catch (e) {
+      problem = said(e);
+      answered = e.status !== 0 && e.status !== 403;
+    }
+    if (answered) {
       try {
-        await read();
+        sessions = (await get('/api/sessions')).sessions;
       } catch (e) {
-        if (e.retry) continue;  // keep what is shown
-        throw e;
+        problem = problem || said(e);
       }
     }
-  } catch (e) {
-    problem = e.status === 403 ? e.message + ' If you were recording, it is still going.' : e.message;
-  }
-  if (asked === generation) {
-    ui.problem = problem;
-    if (!problem) {
-      forgetGone();
+    if (asked === generation) {
+      ui.problem = problem;
+      if (state) forgetGone();
       apply(state, sessions);
+      render();
     }
-    render();
+  } catch (e) {
+    console.error(e);
+    note($('problem'), 'Something went wrong on this page. Reload this page.');  // not through render(): it may be what failed
+  } finally {
+    polling = false;
+    if (again || asked !== generation) { again = false; poll(); } else timer = setTimeout(poll, POLL_MS);
   }
-  polling = false;
-  if (again || asked !== generation) { again = false; poll(); } else timer = setTimeout(poll, POLL_MS);
 }
 
 // An action that got no answer said so under its button; the server answers again.
@@ -125,26 +134,24 @@ function watch(id) {
 
 function apply(state, sessions) {
   if (state) {
-    ui.state = state;
+    const before = ui.state && ui.state.active;
     const active = state.active;
-    if (active && !ui.starting) watch(active.id);  // start() watches the one that did start
+    ui.state = state;
+    if (active && active.state !== 'starting') watch(active.id);
+    if (before && before.state === 'starting' && !active && !ui.starting && !ui.startError) {  // started elsewhere
+      ui.startError = "The recording didn't start. Press Start recording to try again.";
+    }
     if (!active || active.id !== ui.stopping || active.state !== 'recording') ui.stopping = null;
     if (!active || active.state !== 'recording') { ui.confirmStop = false; ui.stopError = ''; }
     if (ui.startedId) { ui.starting = false; ui.startedId = null; }
-    fillName();
+    if (active) {
+      $('seminar').value = active.seminar;
+      ui.typedName = true;
+    } else {
+      fillName();
+    }
   }
   if (sessions) ui.sessions = sessions;
-  if (state && sessions) {
-    if (!ui.looked && !state.active && !ui.watch) {  // a reload while a report is being built
-      const building = sessions.find((s) => s.state === 'finishing');
-      if (building) watch(building.id);
-    }
-    ui.looked = true;
-  }
-  if (sessions && ui.watch && !(ui.state && ui.state.active)) {
-    const found = sessions.find((s) => s.id === ui.watch);
-    if (!found || found.state === 'interrupted') watch(null);  // Home shows the notice
-  }
   if (ui.state && list.savedFor !== seminarName()) lookUpList();
 }
 
@@ -190,52 +197,70 @@ function duration(seconds) {
 const count = (value) => (value === null || value === undefined ? '–' : String(value));
 const title = (s) => s.seminar || 'Unnamed recording';
 const reportUrl = (id, kind) => '/report/' + encodeURIComponent(id) + '/' + kind;
-const watched = () => (ui.sessions || []).find((s) => s.id === ui.watch);
+const isNews = (s) => s.id === ui.watch && (s.state === 'done' || s.state === 'failed');
 
-function pickView() {
-  if (!ui.state) return null;
-  if (ui.starting) return 'home';  // a start that fails must not look like a failed report
+function boxMode() {
   const active = ui.state.active;
-  if (active) return active.state === 'finishing' ? 'building' : 'recording';
-  const found = ui.watch && watched();
-  if (found) {
-    if (found.state === 'finishing') return 'building';
-    if (found.state === 'done') return found.files.html ? 'finished' : 'failed';
-    if (found.state === 'failed') return 'failed';
-  }
-  return ui.watch && ui.view ? ui.view : 'home';  // nothing newer is known yet
+  if (ui.starting || (active && active.state === 'starting')) return 'starting';
+  if (!active) return 'idle';
+  return active.state === 'finishing' ? 'building' : 'recording';
 }
 
+// Everything is on one page. Only the action box changes, and steps 1-3 fold up while it is busy.
 function render() {
   note($('problem'), ui.problem);
   $('loading').hidden = !!ui.state || !!ui.problem;
-  const view = pickView();
-  if (view === null) return;
-  const changed = view !== ui.view;
-  ui.view = view;
-  for (const name of Object.keys(TITLES)) $('view-' + name).hidden = name !== view;
-  if (view === 'home') renderHome();
-  if (view === 'recording') renderRecording();
-  if (view === 'building') renderBuilding();
-  if (view === 'finished') renderFinished();
-  if (view === 'failed') renderFailed();
-  if (changed) {
-    document.title = TITLES[view];
-    text($('announce'), view === 'home' ? '' : TITLES[view].replace(' - Zoom Tracker', ''));
-    window.scrollTo(0, 0);
+  $('page').hidden = !ui.state;
+  if (!ui.state) return;
+  const held = document.activeElement;
+  const mode = boxMode();
+  const locked = mode !== 'idle';
+  $('steps').hidden = locked;
+  $('notices').hidden = locked;
+  $('locked').hidden = !locked;
+  $('box-start').hidden = mode !== 'idle' && mode !== 'starting';
+  $('box-recording').hidden = mode !== 'recording';
+  $('box-building').hidden = mode !== 'building';
+  const active = ui.state.active;
+  if (locked) renderLocked(active);
+  else renderSteps();
+  if (mode === 'idle' || mode === 'starting') renderStart(mode);
+  if (mode === 'recording') renderRecording(active);
+  if (mode === 'building') text($('building-seminar'), title(active));
+  renderNames();
+  renderNotices();
+  renderPast();
+  // what had the focus is gone: the action box takes it
+  const box = $('action');
+  if ((box.contains(held) && (held.disabled || held.closest('[hidden]'))) || (locked && $('steps').contains(held))) {
+    box.focus({preventScroll: true});
   }
+  // bring the box into view when it starts to matter, and then leave the page alone
+  const alarm = !locked && (ui.state.stopped || !!ui.startError);
+  if ((ui.mode === 'idle' && locked) || (alarm && !ui.alarm)) box.scrollIntoView({block: 'nearest'});
+  if (mode !== ui.mode && locked) text($('announce'), mode === 'building' ? 'Building your report' : '');
+  ui.mode = mode;
+  ui.alarm = alarm;
+  const off = (mode === 'recording' && !!active.alert) || (!locked && ui.state.stopped);
+  const heading = off ? 'NOT RECORDING' : {recording: 'Recording', building: 'Building your report'}[mode];
+  const wanted = heading ? heading + ' - Zoom Tracker' : 'Zoom Tracker';
+  if (document.title !== wanted) document.title = wanted;
 }
 
-function renderHome() {
+function renderSteps() {
   renderList();
   const zoom = ui.state.zoom;
   const ready = zoom.state === 'ready';
   text($('zoom'), ready ? zoom.message : 'Not ready yet. ' + zoom.message);
   $('zoom').className = 'check ' + (ready ? 'good' : 'bad');
-  renderStart();
-  renderNames();
-  renderNotices();
-  renderPast();
+}
+
+function renderLocked(active) {
+  const name = (active && active.seminar) || seminarName();
+  text($('locked-name'), name || 'Unnamed recording');
+  let saved = 'Checking the class list…';
+  if (list.savedFor === name) saved = list.saved ? `${people(list.saved)} saved` : 'No class list';
+  text($('locked-list'), saved);
 }
 
 function renderNames() {
@@ -250,12 +275,13 @@ function renderNames() {
   }));
 }
 
-function renderRecording() {
-  const a = ui.state.active;
-  if (!a) return;
-  text($('rec-seminar'), a.seminar || 'Unnamed recording');
+function renderRecording(a) {
+  $('rec-banner').className = a.alert ? 'banner off' : 'banner';
+  text($('rec-word'), a.alert ? 'Not recording' : 'Recording');
+  text($('rec-seminar'), title(a));
   text($('rec-elapsed'), duration(a.elapsed_s));
-  note($('rec-alert'), a.alert && 'Problem: ' + a.alert);
+  // the banner already says "Not recording"
+  note($('rec-alert'), a.alert && a.alert.replace(/^Not recording: (.)/, (_, first) => first.toUpperCase()));
   note($('rec-tip'), a.tip && 'Tip: ' + a.tip);
   text($('rec-here'), count(a.here_now));
   text($('rec-joined'), count(a.joined));
@@ -275,37 +301,13 @@ function renderRecording() {
   note($('stop-error'), ui.stopError);
 }
 
-function renderBuilding() {
-  const found = ui.state.active || watched();
-  text($('building-seminar'), found ? title(found) : '');
-  $('building-home').hidden = !!ui.state.active;
-}
-
-function renderFinished() {
-  const s = watched();
-  if (!s) return;
-  text($('done-seminar'), title(s));
-  text($('done-when'), `${niceDate(s.date)}, ${s.time}`);
-  $('done-report').href = reportUrl(s.id, 'html');
-  $('done-excel').href = reportUrl(s.id, 'xlsx');
-  $('done-excel').hidden = !s.files.xlsx;
-}
-
-function renderFailed() {
-  const s = watched();
-  if (!s) return;
-  text($('failed-seminar'), title(s));
-  $('failed-finish').hidden = !s.seminar;
-  $('failed-finish').disabled = !!ui.busy[s.id];
-  note($('failed-error'), ui.errors[s.id]);
-}
-
 // ---- past sessions ---------------------------------------------------------------------------------
 
 // Keeps one element per key, rebuilt only when its data changes, so that polling leaves the focus alone.
 function keyed(parent, items, key, signature, build) {
+  const focused = parent.contains(document.activeElement) ? document.activeElement : null;
+  const holder = focused && focused.closest('[data-key]').dataset.key;
   const keys = new Set(items.map(key));
-  // gone ones first: moving a node past them would take the focus from it
   for (const node of Array.from(parent.children)) if (!keys.has(node.dataset.key)) node.remove();
   const old = new Map(Array.from(parent.children, (node) => [node.dataset.key, node]));
   items.forEach((item, i) => {
@@ -313,18 +315,20 @@ function keyed(parent, items, key, signature, build) {
     let node = old.get(k);
     const wanted = signature(item);
     if (!node || node.dataset.signature !== wanted) {
-      const held = node && node.contains(document.activeElement) ? document.activeElement.dataset.act : null;
       const fresh = build(item);
       fresh.dataset.key = k;
       fresh.dataset.signature = wanted;
       if (node) node.replaceWith(fresh);
       node = fresh;
-      if (parent.children[i] !== node) parent.insertBefore(node, parent.children[i] || null);
-      if (held) (node.querySelector(`[data-act="${held}"]`) || node.querySelector('button, a') || node).focus();
-    } else if (parent.children[i] !== node) {
-      parent.insertBefore(node, parent.children[i] || null);
     }
+    if (parent.children[i] !== node) parent.insertBefore(node, parent.children[i] || null);
   });
+  if (focused && document.activeElement !== focused) {  // rebuilt or moved
+    const row = Array.from(parent.children).find((node) => node.dataset.key === holder);
+    const next = focused.isConnected ? focused
+      : row && (row.querySelector(`[data-act="${focused.dataset.act}"]`) || row);
+    if (next) next.focus({preventScroll: true});
+  }
 }
 
 function button(label, className, act, run) {
@@ -342,12 +346,18 @@ function link(label, className, act, href) {
   return node;
 }
 
-const rowData = (s) => JSON.stringify([s, ui.confirmDelete === s.id, !!ui.busy[s.id], ui.errors[s.id] || '']);
+const rowData = (s) => JSON.stringify([s, ui.confirmDelete === s.id, !!ui.busy[s.id], ui.errors[s.id] || '', isNews(s)]);
 
 function finishButton(s, className) {
   const node = button(ui.busy[s.id] ? 'Starting…' : 'Finish the report', className, 'finish', () => finish(s.id));
   node.disabled = !!ui.busy[s.id];
   return node;
+}
+
+function errorLine(message) {
+  const line = make('p', 'error', message);
+  line.setAttribute('role', 'alert');
+  return line;
 }
 
 function renderNotices() {
@@ -357,7 +367,7 @@ function renderNotices() {
       : `An unnamed recording on ${niceDate(s.date)} was cut off.`;
     box.append(make('p', 'strong', what));
     if (s.seminar) box.append(finishButton(s, 'second'));
-    if (ui.errors[s.id]) box.append(make('p', 'error', ui.errors[s.id]));
+    if (ui.errors[s.id]) box.append(errorLine(ui.errors[s.id]));
     return box;
   });
 }
@@ -366,11 +376,15 @@ const STATUS = {finishing: 'Building the report…', failed: "The report couldn'
   interrupted: 'The recording was cut off.'};
 
 function pastRow(s) {
-  const row = make('li');
+  const news = isNews(s);
+  const failed = s.state === 'failed' || (news && !s.files.html);
+  const row = make('li', news ? (failed ? 'news bad' : 'news') : '');
+  row.tabIndex = -1;  // takes the focus when its Finish button goes
   const about = make('div');
+  if (news) about.append(make('p', 'headline', failed ? STATUS.failed : 'Your report is ready'));
   about.append(make('p', 'title', title(s)), make('p', 'hint', `${niceDate(s.date)}, ${s.time}`));
-  if (STATUS[s.state]) about.append(make('p', 'hint strong', STATUS[s.state]));
-  else if (!s.files.html) about.append(make('p', 'hint', 'No report.'));
+  if (!news && STATUS[s.state]) about.append(make('p', 'hint strong', STATUS[s.state]));
+  else if (!news && !s.files.html) about.append(make('p', 'hint', 'No report.'));
   row.append(about);
   if (s.state === 'finishing') return row;
   if (ui.confirmDelete === s.id) {
@@ -382,7 +396,7 @@ function pastRow(s) {
     row.append(question, answers);
   } else {
     const actions = make('div', 'row');
-    if (s.state === 'done') {
+    if (s.state === 'done' && !failed) {
       if (s.files.html) {
         const report = link('Report', 'second', 'report', reportUrl(s.id, 'html'));
         report.target = '_blank';
@@ -400,11 +414,7 @@ function pastRow(s) {
     actions.append(button('Delete', 'quiet', 'delete', () => askDelete(s.id, s.id)));
     row.append(actions);
   }
-  if (ui.errors[s.id]) {
-    const error = make('p', 'error', ui.errors[s.id]);
-    error.setAttribute('role', 'alert');
-    row.append(error);
-  }
+  if (ui.errors[s.id]) row.append(errorLine(ui.errors[s.id]));
   return row;
 }
 
@@ -412,8 +422,16 @@ function renderPast() {
   if (!ui.sessions) return;
   const current = ui.state.active && ui.state.active.id;
   const past = ui.sessions.filter((s) => s.id !== current && s.state !== 'recording');
+  past.sort((a, b) => isNews(b) - isNews(a));  // the report just built comes first
   keyed($('past'), past, (s) => s.id, rowData, pastRow);
   $('no-past').hidden = past.length > 0;
+  const news = past.find(isNews);
+  const shown = news ? news.id + news.state : '';
+  if (shown && shown !== ui.news) {
+    $('past').firstElementChild.scrollIntoView({block: 'nearest'});
+    text($('announce'), $('past').firstElementChild.querySelector('.headline').textContent);
+  }
+  ui.news = shown;
 }
 
 function askDelete(id, row) {
@@ -441,13 +459,17 @@ async function onSession(id, send) {
 }
 
 async function finish(id) {
-  if (await onSession(id, () => post('/api/session/rebuild', {id}))) {
+  const done = await onSession(id, () => post('/api/session/rebuild', {id}));
+  if (done) {
     watch(id);
-    const found = watched();
+    const found = (ui.sessions || []).find((s) => s.id === id);
     if (found) found.state = 'finishing';  // until the server says so
     ui.state.interrupted = ui.state.interrupted.filter((s) => s.id !== id);
+    ui.state.stopped = false;
   }
   refresh();
+  const row = $('past').querySelector(`[data-key="${id}"]`);
+  if (done && row) row.focus();
 }
 
 async function remove(id) {
@@ -481,20 +503,18 @@ async function lookUpList() {
     return;
   }
   list.asking = name;
+  const ticket = ++list.ticket;
   try {
     const found = await get('/api/class-list?seminar=' + encodeURIComponent(name));
-    if (seminarName() === name) {
-      list.savedFor = name;
-      list.saved = new Set(found.rows.map((r) => r.name)).size;
-    }
+    if (ticket !== list.ticket) return;
+    list.savedFor = name;
+    list.saved = new Set(found.rows.map((r) => r.name)).size;
+    list.lookupError = '';
   } catch (e) {
-    if (e.status && seminarName() === name) {  // if nothing answered, the next poll asks again
-      list.savedFor = name;
-      list.saved = 0;
-      list.error = e.message;
-    }
+    if (ticket !== list.ticket) return;
+    list.lookupError = e.status ? e.message : '';  // savedFor stays: the next poll asks again
   }
-  if (list.asking === name) list.asking = null;
+  list.asking = null;
   render();
 }
 
@@ -528,9 +548,10 @@ function renderList() {
     }
     items.hidden = !names.length;
   }
-  note($('list-error'), list.error);
+  note($('list-error'), list.error || list.lookupError);
   $('list-save').hidden = !names.length;
-  $('list-save').disabled = list.pending || list.saving;
+  // not before it is known whether this replaces a saved list
+  $('list-save').disabled = list.pending || list.saving || list.savedFor !== seminarName();
   text($('list-save'), list.saving ? 'Saving…' : 'Save list');
   $('list-clear').hidden = !(hasDraft() || (saved && list.changing));
   text($('list-clear'), saved ? 'Cancel and keep the saved list' : 'Clear');
@@ -619,6 +640,9 @@ async function saveList() {
   try {
     const done = await post('/api/class-list', {seminar, rows: list.preview.rows, columns: list.preview.columns});
     if (seminarName() === seminar) $('seminar').value = done.seminar;
+    list.ticket++;  // an older look for the list must not undo this
+    list.asking = null;
+    list.lookupError = '';
     list.savedFor = done.seminar;
     list.saved = done.saved;
     list.changing = false;
@@ -646,15 +670,20 @@ function stopTime() {
   return {value, hint: `Stops at ${two(Number(m[1]))}:${m[2]}${tomorrow ? ' tomorrow' : ''}.`};
 }
 
-function renderStart() {
+function renderStart(mode) {
+  const starting = mode === 'starting';
+  // only when idle: the server knows whether it stopped by itself
+  note($('stopped'), mode === 'idle' && ui.state.stopped
+    && 'Recording has stopped. Press Start recording to carry on.');
+  $('until').disabled = starting;
   const name = seminarName();
   const until = stopTime();
   text($('until-hint'), until.hint);
   const ready = ui.state.zoom.state === 'ready';
-  text($('start'), ui.starting ? 'Starting…' : ready ? 'Start recording' : 'Start anyway');
-  $('start').disabled = ui.starting || !name;
+  text($('start'), starting ? 'Starting…' : ready ? 'Start recording' : 'Start anyway');
+  $('start').disabled = starting || !name;
   let hint = '';
-  if (ui.starting) hint = 'This can take up to 20 seconds.';
+  if (starting) hint = 'This can take up to 20 seconds.';
   else if (!name) hint = 'Type the seminar name (step 1) to start.';
   else if (list.savedFor === name && !list.saved && !hasDraft()) hint = "No class list: the report won't show who didn't join.";
   text($('start-note'), hint);
@@ -681,8 +710,10 @@ async function start() {
     } catch (e) {
       ui.starting = false;
       ui.startError = e.message;
+      if (ui.state.active && ui.state.active.state === 'starting') ui.state.active = null;
     }
     refresh();
+    if (ui.startError) $('start').focus({preventScroll: true});
     return;
   }
   render();
@@ -709,12 +740,7 @@ async function stop() {
     ui.stopError = e.message;
   }
   refresh();
-}
-
-function home() {
-  watch(null);
-  ui.view = null;
-  render();
+  if (ui.stopError) $('stop').focus();
 }
 
 // ---- wiring ----------------------------------------------------------------------------------------
@@ -725,6 +751,7 @@ $('seminar').addEventListener('input', () => {
   ui.startError = '';
   list.changing = false;
   list.error = '';
+  list.lookupError = '';
   clearTimeout(nameTimer);
   nameTimer = setTimeout(lookUpList, 400);
   render();
@@ -740,9 +767,5 @@ $('start').addEventListener('click', start);
 $('stop').addEventListener('click', () => askStop(true));
 $('stop-no').addEventListener('click', () => askStop(false));
 $('stop-yes').addEventListener('click', stop);
-$('building-home').addEventListener('click', home);
-$('done-home').addEventListener('click', home);
-$('failed-home').addEventListener('click', home);
-$('failed-finish').addEventListener('click', () => finish(ui.watch));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 poll();

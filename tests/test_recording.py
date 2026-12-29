@@ -300,6 +300,15 @@ def test_a_session_that_is_starting_is_active_not_interrupted(data, recorders):
     assert rec.status(s.id, datetime.now(timezone.utc))["alert"] is None
 
 
+def test_status_says_starting_until_the_runner_shows_its_pid(data, recorders):
+    s = make_session(data, runner=None, age=timedelta(seconds=5))
+    rec = recorders()
+    assert rec.status(s.id, datetime.now(timezone.utc))["state"] == "starting"
+    assert state(data, s.id) == "recording"  # only what is reported changes
+    other = make_session(data, runner="alive")
+    assert rec.status(other.id, datetime.now(timezone.utc))["state"] == "recording"
+
+
 def test_an_unreadable_session_is_not_taken_as_idle(data, recorders, monkeypatch):
     s = make_session(data, runner="alive")
     real = Path.read_text

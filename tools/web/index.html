@@ -17,10 +17,11 @@
   <p id="loading">Loading…</p>
   <noscript><p>This page needs JavaScript. Turn it on in your browser.</p></noscript>
 
-  <section id="view-home" hidden>
+  <div id="page" hidden>
     <h1>Record a seminar</h1>
     <div id="notices"></div>
 
+    <div id="steps">
     <div class="card">
       <h2><label for="seminar">1. Seminar name</label></h2>
       <input id="seminar" type="text" list="seminar-names" maxlength="100" autocomplete="off">
@@ -59,78 +60,66 @@
       <p id="zoom" class="check" role="status">Checking Zoom…</p>
     </div>
 
-    <div class="card">
-      <button id="start" type="button" class="main big" disabled>Start recording</button>
-      <p id="start-note" class="hint"></p>
-      <p id="start-error" class="error" role="alert" hidden></p>
-      <label for="until">Stop at (optional)</label>
-      <input id="until" type="text" class="short" placeholder="21:30" maxlength="5" autocomplete="off" aria-describedby="until-hint">
-      <p id="until-hint" class="hint"></p>
+    </div>
+
+    <div id="locked" class="card" hidden>
+      <p><span class="strong">1.</span> <span id="locked-name"></span></p>
+      <p><span class="strong">2.</span> <span id="locked-list"></span></p>
+      <p><span class="strong">3.</span> Leave Participants and Chat open in Zoom, and don't minimise Zoom.</p>
+      <p class="hint">You can change these after you stop.</p>
+    </div>
+
+    <div id="action" class="card" role="group" aria-label="Recording" tabindex="-1">
+      <div id="box-start" class="box">
+        <p id="stopped" class="alert" role="alert" hidden></p>
+        <button id="start" type="button" class="main big" disabled>Start recording</button>
+        <p id="start-note" class="hint"></p>
+        <p id="start-error" class="error" role="alert" hidden></p>
+        <label for="until">Stop at (optional)</label>
+        <input id="until" type="text" class="short" placeholder="21:30" maxlength="5" autocomplete="off" aria-describedby="until-hint">
+        <p id="until-hint" class="hint"></p>
+      </div>
+
+      <div id="box-recording" class="box" hidden>
+        <div id="rec-banner" class="banner">
+          <h2><span class="dot" aria-hidden="true"></span><span id="rec-word">Recording</span></h2>
+          <p id="rec-seminar" class="name"></p>
+          <p>Running for <span id="rec-elapsed"></span></p>
+        </div>
+        <p id="rec-alert" class="alert" role="alert" hidden></p>
+        <p id="rec-tip" class="tip" role="status" hidden></p>
+        <dl class="stats">
+          <div><dt>Here now</dt><dd id="rec-here">–</dd></div>
+          <div><dt>Joined</dt><dd id="rec-joined">–</dd></div>
+          <div><dt>Not joined</dt><dd id="rec-missing">–</dd></div>
+          <div><dt>Last good reading</dt><dd id="rec-last">–</dd></div>
+        </dl>
+        <p id="rec-nolist" class="hint" hidden>There is no class list, so “Not joined” isn't known.</p>
+        <p><a id="rec-live" target="_blank" rel="noopener" hidden>Open the live dashboard (new tab)</a>
+          <span id="rec-live-wait" class="hint">The live dashboard appears here in a moment.</span></p>
+        <p class="hint"><strong>Keep this PC plugged in, unlocked, with the lid open.</strong> You can close this page: recording carries on.</p>
+        <p id="stop-error" class="error" role="alert" hidden></p>
+        <button id="stop" type="button" class="main big">Stop</button>
+        <div id="stop-confirm" class="card confirm" role="group" aria-labelledby="stop-question" hidden>
+          <p id="stop-question" class="strong">Stop recording and build the report?</p>
+          <div class="row">
+            <button id="stop-yes" type="button" class="danger">Yes, stop</button>
+            <button id="stop-no" type="button" class="second">Keep recording</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="box-building" class="box" hidden>
+        <h2 class="big-head">Building your report…</h2>
+        <p id="building-seminar" class="name"></p>
+        <p>This can take a few minutes. It appears under Past sessions.</p>
+      </div>
     </div>
 
     <h2 class="head">Past sessions</h2>
     <p id="no-past" class="hint" hidden>No past sessions yet.</p>
     <ul id="past" class="sessions"></ul>
-  </section>
-
-  <section id="view-recording" hidden>
-    <div class="banner">
-      <h1><span class="dot" aria-hidden="true"></span>Recording</h1>
-      <p id="rec-seminar" class="name"></p>
-      <p>Running for <span id="rec-elapsed"></span></p>
-    </div>
-    <p id="rec-alert" class="alert" role="alert" hidden></p>
-    <p id="rec-tip" class="tip" role="status" hidden></p>
-    <dl class="stats">
-      <div><dt>Here now</dt><dd id="rec-here">–</dd></div>
-      <div><dt>Joined</dt><dd id="rec-joined">–</dd></div>
-      <div><dt>Not joined</dt><dd id="rec-missing">–</dd></div>
-      <div><dt>Last good reading</dt><dd id="rec-last">–</dd></div>
-    </dl>
-    <p id="rec-nolist" class="hint" hidden>There is no class list, so “Not joined” isn't known.</p>
-    <p><a id="rec-live" target="_blank" rel="noopener" hidden>Open the live dashboard (new tab)</a>
-      <span id="rec-live-wait" class="hint">The live dashboard appears here in a moment.</span></p>
-    <div class="card note">
-      <p><strong>Keep this PC plugged in, unlocked, with the lid open.</strong></p>
-      <p>Leave Participants and Chat open in Zoom, and don't minimise Zoom. You can close this page: recording carries on.</p>
-    </div>
-    <p id="stop-error" class="error" role="alert" hidden></p>
-    <button id="stop" type="button" class="main big">Stop</button>
-    <div id="stop-confirm" class="card confirm" role="group" aria-labelledby="stop-question" hidden>
-      <p id="stop-question" class="strong">Stop recording and build the report?</p>
-      <div class="row">
-        <button id="stop-yes" type="button" class="danger">Yes, stop</button>
-        <button id="stop-no" type="button" class="second">Keep recording</button>
-      </div>
-    </div>
-  </section>
-
-  <section id="view-building" hidden>
-    <h1>Building your report…</h1>
-    <p id="building-seminar" class="name"></p>
-    <p>This can take a few minutes. You can leave this page open.</p>
-    <button id="building-home" type="button" class="link">Back to Home</button>
-  </section>
-
-  <section id="view-finished" hidden>
-    <h1>Your report is ready</h1>
-    <p id="done-seminar" class="name"></p>
-    <p id="done-when" class="hint"></p>
-    <div class="row">
-      <a id="done-report" class="button main big" target="_blank" rel="noopener">Report</a>
-      <a id="done-excel" class="button second big" download>Excel</a>
-    </div>
-    <button id="done-home" type="button" class="link">Back to Home</button>
-  </section>
-
-  <section id="view-failed" hidden>
-    <h1>The report couldn't be built</h1>
-    <p id="failed-seminar" class="name"></p>
-    <p>Your recording is still on this PC.</p>
-    <p id="failed-error" class="error" role="alert" hidden></p>
-    <button id="failed-finish" type="button" class="main big">Finish the report</button>
-    <button id="failed-home" type="button" class="link">Back to Home</button>
-  </section>
+  </div>
 </main>
 </body>
 </html>

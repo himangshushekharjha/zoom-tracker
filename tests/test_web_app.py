@@ -346,7 +346,7 @@ def test_full_flow_with_stand_in_recorder(app):
                                         "columns": preview["columns"]}).json["saved"] == 2
     empty = app.get("/api/state").json
     assert empty == {"zoom": {"state": "ready", "message": "Zoom is ready."}, "active": None, "interrupted": [],
-                     "seminars": ["Demo Seminar"], "last_seminar": None}
+                     "stopped": False, "seminars": ["Demo Seminar"], "last_seminar": None}
     assert not app.checker.paused
     started = app.post("/api/start", {"seminar": "Demo Seminar", "until": None})
     assert started.status == 200
@@ -433,6 +433,50 @@ def test_interrupted_and_failed_sessions_can_be_finished(app):
     wait_until(lambda: state(app.root, failed.id) == "done")
     assert store.load(app.root, failed.id).seminar == "Named Seminar"
     assert app.post("/api/session/rebuild", {"id": failed.id, "seminar": "-x"}).status == 400
+
+
+def panel(app, s, ago=timedelta()):
+    """One good read of the Participants list, `ago` old, added as the recorder adds it."""
+    at = (datetime.now(timezone.utc) - ago).isoformat()
+    with open(store.raw_dir(app.root, s.id) / "panel.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": at, "status": "ok", "items": [], "expected": 1}) + "\n")
+
+
+def test_a_start_that_recorded_nothing_is_not_listed(app, tmp_path):
+    (tmp_path / "broken.py").write_text("raise SystemExit(1)", encoding="utf-8")
+    app.recorder.runner = tmp_path / "broken.py"
+    assert app.post("/api/start", {"seminar": "Demo Seminar"}).status == 409
+    assert app.get("/api/sessions").json == {"sessions": []}
+    assert app.get("/api/state").json["stopped"] is False
+    kept = make_session(app.root, state="failed")        # its report failed, but there is a recording
+    panel(app, kept)
+    assert [x["id"] for x in app.get("/api/sessions").json["sessions"]] == [kept.id]
+
+
+def test_a_recording_that_stopped_by_itself_is_flagged_while_recent(app, tmp_path):
+    def stopped():
+        return app.get("/api/state").json["stopped"]
+
+    s = make_session(app.root, age=timedelta(hours=2))
+    panel(app, s, ago=timedelta(minutes=5))
+    assert stopped() is True
+    (tmp_path / "broken.py").write_text("raise SystemExit(1)", encoding="utf-8")
+    app.recorder.runner = tmp_path / "broken.py"
+    assert app.post("/api/start", {"seminar": "Demo Seminar"}).status == 409
+    assert stopped() is True                              # a failed try to carry on doesn't clear it
+    panel(app, s, ago=timedelta(hours=1, minutes=1))
+    assert stopped() is False                             # long ago
+    panel(app, s)
+    newer = make_session(app.root, age=timedelta(minutes=1), state="done", seminar="Other Seminar")
+    panel(app, newer)
+    assert stopped() is False                             # something was recorded since
+
+
+def test_a_recording_cut_off_after_stop_is_not_flagged(app):
+    s = make_session(app.root, state="finishing")
+    panel(app, s)
+    state_now = app.get("/api/state").json
+    assert state_now["stopped"] is False and [x["id"] for x in state_now["interrupted"]] == [s.id]
 
 
 # ---- deleting -----------------------------------------------------------------------------------------
