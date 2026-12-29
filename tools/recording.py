@@ -237,6 +237,11 @@ class Recorder:
             pass
         (self.root / "STOP").write_text("stop requested\n", encoding="utf-8")
 
+    def building(self, sid: str | None = None) -> bool:
+        """Is this session's report (any report, without `sid`) being built by finish()?"""
+        with self._lock:
+            return sid in self._building if sid else bool(self._building)
+
     def active(self) -> Session | None:
         """The session being recorded or finished. OSError if a session cannot be read: it may be that one."""
         now = datetime.now(timezone.utc)

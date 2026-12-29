@@ -258,9 +258,15 @@ def runner_alive(s: Session) -> bool:
         return False
 
 
-def _changed_recently(folder: Path) -> bool:
+def _changed_recently(paths) -> bool:
     cutoff = time.time() - _LIVE_WINDOW_S
-    return any(p.stat().st_mtime > cutoff for p in folder.iterdir())
+    return any(p.stat().st_mtime > cutoff for p in paths)
+
+
+def raw_changed_recently(root: Path, sid: str) -> bool:
+    """An old command-line run has no session.json; only its growing files show that it may still be recording."""
+    folder = raw_dir(root, sid)
+    return _changed_recently(p for name in _RAW_FILES if (p := folder / name).exists())
 
 
 def delete(root: Path, sid: str) -> None:
@@ -277,7 +283,7 @@ def delete(root: Path, sid: str) -> None:
     except OSError as e:
         raise RuntimeError(f"session {sid} may be running: session.json cannot be read") from e
     else:
-        if runner_alive(s) or (damaged and _changed_recently(folder)):
+        if runner_alive(s) or (damaged and _changed_recently(folder.iterdir())):
             raise RuntimeError(f"session {sid} is, or may still be, running")
     for path in (folder, reports):
         if path.exists():
