@@ -13,7 +13,7 @@ import shutil
 import tempfile
 import time
 import unicodedata
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -139,7 +139,7 @@ def _read_json(path: Path) -> dict | None:
     """The JSON object in `path`, or None if its content is not one. OSError if it is absent or unreadable."""
     try:
         data = json.loads(_retry(lambda: path.read_text(encoding="utf-8")))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -202,21 +202,45 @@ def _legacy_session(root: Path, sid: str) -> Session:
                    legacy=True)
 
 
+def _time(value) -> bool:
+    """An ISO time with an offset, in a year that can be moved to any zone."""
+    parsed = _aware(value)
+    return parsed is not None and 1970 <= parsed.year < 9999
+
+
+def _or_none(check):
+    return lambda value: value is None or check(value)
+
+
+# What each value in session.json must be. Readers compare and calculate with them, so one that isn't makes the
+# whole file damaged.
+VALID = {
+    "seminar": lambda v: isinstance(v, str),
+    "utc_offset_min": lambda v: type(v) is int and -1440 < v < 1440,
+    "started": _time,
+    "ended": _or_none(_time),
+    "state": lambda v: v in ("recording", "finishing", "done", "failed"),
+    "runner_pid": _or_none(lambda v: type(v) is int and 0 < v < 2**32),
+    "runner_created": _or_none(lambda v: type(v) in (int, float) and 0 < v < 1e11),
+    "until": _or_none(lambda v: isinstance(v, str)),
+    "launched": _or_none(_time),
+    "gave_up": _or_none(lambda v: isinstance(v, dict) and all(map(_time, v.values()))),
+    "slept": _or_none(lambda v: isinstance(v, list) and all(
+        isinstance(pair, list) and len(pair) == 2 and all(map(_time, pair)) for pair in v)),
+}
+
+
 def _from_data(sid: str, data: dict | None) -> tuple[Session, bool]:
     """(session, damaged) from the content of a session.json."""
     data = data or {}
-    known = {f.name for f in fields(Session)} - {"id", "legacy"}
-    try:
-        s = Session(id=sid, **{k: v for k, v in data.items() if k in known})
-        zone(s.utc_offset_min)  # rejects a missing or impossible offset
-        if _aware(s.started):
-            return s, False
-    except (TypeError, ValueError, OverflowError):
-        pass
+    known = {k: v for k, v in data.items() if k in VALID}
+    if {"seminar", "utc_offset_min", "started"} <= known.keys() and all(VALID[k](v) for k, v in known.items()):
+        return Session(id=sid, **known), False
     name = data.get("seminar")
+    # what still says who the runner is, is kept: delete() and a new Start must still see a live one
+    runner = {k: known[k] for k in ("runner_pid", "runner_created") if k in known and VALID[k](known[k])}
     return Session(id=sid, seminar=name if isinstance(name, str) else "", utc_offset_min=330,
-                   started=_folder_start(sid), state="failed",  # keep the runner: delete() must still see it
-                   runner_pid=data.get("runner_pid"), runner_created=data.get("runner_created")), True
+                   started=_folder_start(sid), state="failed", **runner), True
 
 
 def load(root: Path, sid: str) -> Session | None:

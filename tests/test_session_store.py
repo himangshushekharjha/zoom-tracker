@@ -410,3 +410,34 @@ def test_delete_waits_out_a_brief_lock(tmp_path):
     finally:
         release.join()
     assert not raw_dir(tmp_path, s.id).exists()
+
+
+# values of the wrong type or shape, in a file that is otherwise whole
+WRONG = [("seminar", 5), ("seminar", None), ("utc_offset_min", "330"), ("utc_offset_min", True),
+         ("started", 5), ("started", "2026-01-07T19:00:00"), ("started", None), ("ended", 5), ("ended", "soon"),
+         ("state", "paused"), ("state", ["done"]), ("runner_pid", "12"), ("runner_pid", -1),
+         ("runner_created", "x"), ("until", 22), ("launched", 5), ("launched", "soon"),
+         ("launched", "2026-01-07T19:00:00"), ("gave_up", ["record_raw"]), ("gave_up", {"record_raw": 5}),
+         ("slept", 5), ("slept", [["2026-01-07T13:30:00+00:00"]]), ("slept", [[1, 2]])]
+
+
+@pytest.mark.parametrize("field, value", WRONG)
+def test_a_wrong_value_makes_a_session_damaged_and_leaves_its_file_alone(tmp_path, field, value):
+    good = create(tmp_path, "Good", NOW)
+    bad = create(tmp_path, "Bad", NOW)
+    path = raw_dir(tmp_path, bad.id) / "session.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), field: value}), encoding="utf-8")
+    before = path.read_bytes()
+    got = {s.id: s for s in list_sessions(tmp_path)}
+    assert got[good.id] == good
+    assert got[bad.id] == load(tmp_path, bad.id) and got[bad.id].state == "failed"
+    assert path.read_bytes() == before
+
+
+def test_what_a_runner_writes_is_not_damaged(tmp_path):
+    s = create(tmp_path, "S", NOW)
+    at = "2026-01-07T13:30:00+00:00"
+    s.state, s.ended, s.runner_pid, s.runner_created = "done", at, 1234, 1767792600.25
+    s.until, s.launched, s.gave_up, s.slept = "22:00", at, {"record_chat": at}, [[at, at]]
+    save(tmp_path, s)
+    assert load(tmp_path, s.id) == s

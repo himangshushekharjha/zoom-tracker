@@ -196,11 +196,34 @@ def test_setup_waits_for_a_runner_that_still_lives_after_its_recording(tmp_path,
 
 
 @pytest.mark.parametrize("also_recording", [False, True])
-def test_setup_takes_a_session_it_cannot_judge_as_recording(tmp_path, also_recording):
+def test_setup_reads_past_a_damaged_session(tmp_path, also_recording):
     if also_recording:
         recording_session(tmp_path)
-    recording_session(tmp_path, runner_pid=None, runner_created=None, launched=5)  # not a time: TypeError
+    recording_session(tmp_path, runner_pid=None, runner_created=None, launched=5)  # not a time
+    assert quit_for_setup(tmp_path) == (app.SETUP_RECORDING if also_recording else 0)
+
+
+def test_setup_takes_a_check_that_fails_as_recording(tmp_path, monkeypatch):
+    def broken(*args):
+        raise TypeError("something nobody thought of")
+    monkeypatch.setattr("session.busy", broken)
     assert quit_for_setup(tmp_path) == app.SETUP_RECORDING
+
+
+def test_setup_still_sees_the_live_runner_of_a_damaged_session(tmp_path):
+    recording_session(tmp_path, launched=5)  # its runner can still be told
+    assert quit_for_setup(tmp_path) == app.SETUP_RECORDING
+
+
+def test_setup_waits_for_a_runner_whose_session_no_longer_says_who_it_is(tmp_path):
+    recording_session(tmp_path, runner_pid="garbled")
+    real = psutil.Process().exe()
+    child = subprocess.Popen([real, "-c", "import time; time.sleep(30)"])  # the runner, still going
+    try:
+        assert quit_for_setup(tmp_path, program=Path(real).parent, wait=0.5) == app.SETUP_NOT_CLOSED
+    finally:
+        child.kill()
+        child.wait()
 
 
 def test_setup_stops_when_the_running_copy_cannot_be_looked_for(tmp_path, monkeypatch):

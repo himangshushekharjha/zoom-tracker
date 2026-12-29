@@ -640,3 +640,32 @@ def test_the_page_is_told_that_start_would_carry_on(app, ago, carries):
     assert app.get("/api/state?seminar=demo++seminar").json["carries"] == ("demo seminar" if carries else None)
     assert app.get("/api/state?seminar=Other").json["carries"] is None
     assert app.get("/api/state").json["carries"] is None
+
+
+# one per way the page failed; every field is covered in test_session_store.py. None: a list, not an object
+@pytest.mark.parametrize("damage", [{"launched": 5}, {"state": 5}, {"seminar": 5}, None])
+def test_one_damaged_session_leaves_the_page_working_for_the_others(app, damage):
+    bad = make_session(app.root, seminar="Broken Seminar")
+    path = store.raw_dir(app.root, bad.id) / "session.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps([data] if damage is None else {**data, **damage}), encoding="utf-8")
+    (path.parent / "panel.jsonl").write_text("", encoding="utf-8")  # something was recorded: it is shown
+    before = path.read_bytes()
+    cut_off = make_session(app.root, age=timedelta(hours=20), seminar="Old Seminar")
+
+    def states():
+        reply = app.get("/api/sessions")
+        assert reply.status == 200, app.log()
+        return {s["id"]: s["state"] for s in reply.json["sessions"]}
+
+    assert states() == {bad.id: "failed", cut_off.id: "interrupted"}
+    assert app.get("/api/state").status == 200, app.log()
+    assert app.post("/api/session/rebuild", {"id": cut_off.id}).status == 200, app.log()
+    wait_until(lambda: states()[cut_off.id] == "done")
+    started = app.post("/api/start", {"seminar": "Demo Seminar"})
+    assert started.status == 200, app.log()
+    sid = started.json["id"]
+    assert app.get("/api/state").json["active"]["id"] == sid
+    assert app.post("/api/stop", {"id": sid}).status == 200
+    wait_until(lambda: states()[sid] == "done")
+    assert path.read_bytes() == before

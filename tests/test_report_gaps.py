@@ -143,3 +143,11 @@ def test_no_complete_read_means_no_count_not_zero(tmp_path):
     raw = recording(tmp_path, [])
     jl(raw / "panel.jsonl", [{"ts": at(1), "status": "ok", "items": PEOPLE, "expected": 81, "partial": True}])
     assert report(raw)[1]["here_now"] is None
+
+
+@pytest.mark.parametrize("wrong", [{"slept": 5}, {"slept": [[1, 2]]}, {"ended": "2026-01-07T20:00:00"}])
+def test_a_damaged_value_in_session_json_does_not_stop_the_report(tmp_path, wrong):
+    raw = recording(tmp_path, [(0, 10), (30, 60)])
+    path = raw / "session.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **wrong}), encoding="utf-8")
+    report(raw)

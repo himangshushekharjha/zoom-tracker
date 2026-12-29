@@ -140,8 +140,8 @@ def session_times(raw_dir: Path) -> dict:
     """started, ended and slept from the session.json beside the recording; {} without one."""
     try:
         data = json.loads((raw_dir / "session.json").read_text(encoding="utf-8"))
-        times = {k: datetime.fromisoformat(data[k]) for k in ("started", "ended") if data.get(k)}
-        return {**times, "slept": data.get("slept")}
+        good = {k: data[k] for k in ("started", "ended", "slept") if data.get(k) and store.VALID[k](data[k])}
+        return {k: v if k == "slept" else datetime.fromisoformat(v) for k, v in good.items()}
     except (OSError, ValueError, TypeError, AttributeError):
         return {}
 
