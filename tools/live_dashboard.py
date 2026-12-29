@@ -194,7 +194,10 @@ def settle_short(reads, gaps=()):
 
     def carry(key):
         for i in missed.pop(key, ()):
-            carried[i] += rows[present[key]][key]
+            # a raised hand or a reaction is of its moment: it isn't known to be still there
+            carried[i] += [", ".join(x for x in (p.strip() for p in item.split(","))
+                                     if x != "Hand raised" and not x.startswith("Reaction:"))
+                           for item in rows[present[key]][key]]
 
     for k, found in enumerate(rows):
         for key in found:

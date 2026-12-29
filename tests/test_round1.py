@@ -435,3 +435,13 @@ def test_slow_text_stays_beside_a_chat_that_gave_up(tmp_path):
     gave_up = {"record_chat": (NOW - timedelta(seconds=600)).isoformat()}
     tip = said(health(tmp_path, [read(200)], gave_up=gave_up))[1]
     assert SLOW in tip and "Chat stopped recording" in tip and "Everything else" not in tip
+
+
+def test_a_hand_is_not_kept_up_for_somebody_who_is_not_read(tmp_path):
+    raw = forty(tmp_path, [(m, FULL) for m in range(21)] + [(m, SHORT) for m in range(21, 41)])
+    path = raw / "panel.jsonl"
+    path.write_text(path.read_text(encoding="utf-8").replace(f"{LAST}, Video on", f"{LAST}, Hand raised, Video on"),
+                    encoding="utf-8")
+    live = {}
+    page = shown(ld.build(raw, T0, export=live, seminar="Demo", tz=IST))
+    assert "0 Hands up" in page and "Hand up 40 m" not in page
