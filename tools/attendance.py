@@ -298,8 +298,11 @@ def _on_list(root: Path, seminar: str, person: str) -> bool:
     return any(r["name"] == person for r in class_list.read(root, seminar))
 
 
-def _forget(root: Path, seminar: str, choices: dict, name: str) -> None:
-    """Drop what was decided about `name`, and the alias that decision added."""
+def _forget(root: Path, seminar: str, choices: dict, name: str, own: bool = False) -> None:
+    """Drop what was decided about `name`, and the alias that decision added. A guest choice made under another
+    spelling goes too, unless the decision is the name's `own` (counted, or a person): a helper's leaves the guest."""
+    own = own or name in choices["person"] or any(_choice_key(n) == _choice_key(name) for n in choices["count"])
+    same = _choice_key if own else _key
     if name in choices["skip"]:
         choices["skip"].remove(name)
     choices["count"] = [n for n in choices["count"] if _choice_key(n) != _choice_key(name)]
@@ -307,7 +310,7 @@ def _forget(root: Path, seminar: str, choices: dict, name: str) -> None:
     person = choices["aliased"].pop(name, None)
     if person and _on_list(root, seminar, person):  # else there is nothing left to take out
         class_list.remove_alias(root, seminar, person, name)
-    for other in [n for n in choices["guest"] if _key(n) == _key(name)]:
+    for other in [n for n in choices["guest"] if same(n) == same(name)]:
         del choices["guest"][other]
 
 
@@ -334,12 +337,12 @@ def choose(root: Path, seminar: str, name: str, action: str, person: str | None 
                 if merged:
                     choices["guest"][name] = name
         elif action == "count":
-            _forget(root, seminar, choices, name)
+            _forget(root, seminar, choices, name, own=True)
             choices["count"].append(name)
         elif action == "person":
             if not (person and _on_list(root, seminar, person)):
                 raise class_list.ListError(f"{person or 'That person'} is not on the class list.")
-            _forget(root, seminar, choices, name)
+            _forget(root, seminar, choices, name, own=True)
             if class_list.add_alias(root, seminar, person, name):
                 choices["aliased"][name] = added = person
             choices["person"][name] = person

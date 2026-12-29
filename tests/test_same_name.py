@@ -144,3 +144,15 @@ def test_a_helper_and_a_guest_of_one_name_both_counted_are_two_people(tmp_path):
     choose(tmp_path, SEMINAR, "# Cora Demo", "count")
     choose(tmp_path, SEMINAR, "Cora Demo / Asha Rao", "count")
     assert len(now(tmp_path, zoom).attended) == 2
+
+
+@pytest.mark.parametrize("steps", [
+    [("# Cora Demo", "count"), ("Cora Demo / Asha Rao", "guest"), ("# Cora Demo", "undo")],
+    [("Cora Demo / Asha Rao", "guest"), ("# Cora Demo", "count")],
+])
+def test_deciding_about_a_helper_leaves_the_guest_of_that_name_a_guest(tmp_path, steps):
+    save_list(tmp_path, "Asha Rao")
+    for name, action in steps:
+        choose(tmp_path, SEMINAR, name, action)
+    zoom = people("# Cora Demo", zoom_kind="assistant") + people("Cora Demo / Asha Rao")
+    assert now(tmp_path, zoom).guests == ["Cora Demo / Asha Rao"]
