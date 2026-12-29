@@ -88,6 +88,7 @@ a listed name or alias. The live dashboard re-reads the class list on every refr
 | Copy for email | same name, ending `-email.html` |
 | CSVs | `people.csv`, `chat.csv`, `events.csv` in the same folder |
 | Live numbers and everyone seen | `live.json` in `data/raw/<session>/` (each refresh) and beside the final report |
+| Choices made on the web page about unknown names | `data/rosters/<seminar>.choices.json` (a name matched to a person is also added to that class list as an alias) |
 | Raw recordings and logs | `data/raw/<session>/*.jsonl`, `data/raw/<session>/logs/` |
 
 **Sending by Gmail?** Attach the `-email.html` copy and the `.xlsx`. Gmail blocks the full HTML because its

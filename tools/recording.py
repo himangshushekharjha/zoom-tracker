@@ -113,14 +113,19 @@ def last_read(session_dir: Path) -> datetime | None:
     return newest[0] if newest else None
 
 
-def _counts(root: Path, sid: str, state: str) -> dict:
-    """here_now, joined and not_joined from live.json, a finished session's from beside its report. With a class list, joined and not_joined are the
-    dashboard's counts of the people on it; without one, joined counts Zoom names and not_joined is unknown."""
+def live_json(root: Path, sid: str, state: str) -> Path:
+    """The live.json to read: a finished session's is beside its report."""
     path = store.report_dir(root, sid) / "live.json"
     if state != "done" or not path.exists():
         path = store.raw_dir(root, sid) / "live.json"
+    return path
+
+
+def _counts(root: Path, sid: str, state: str) -> dict:
+    """here_now, joined and not_joined from live.json. With a class list, joined and not_joined are the
+    dashboard's counts of the people on it; without one, joined counts Zoom names and not_joined is unknown."""
     try:
-        live = json.loads(path.read_text(encoding="utf-8"))
+        live = json.loads(live_json(root, sid, state).read_text(encoding="utf-8"))
         here = live["here_now"]
         names = sum(1 for p in live["zoom_people"] if p["joined"])
     except (OSError, ValueError, KeyError, TypeError):

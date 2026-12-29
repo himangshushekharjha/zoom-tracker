@@ -2115,8 +2115,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         if gm:  # class-list people only: breakout rooms also put others into the group blocks
             export["listed"] = {"joined": sum(1 for n, _, joined, _ in roster_people(gm)
                                               if joined and n in roster.people), "total": len(roster.people)}
-        export["zoom_people"] = [{"name": z, "joined": s["present"] > 0 or s["speak"] > 0, "kind": kinds[z]}
-                                 for z, s in order]
+        export["zoom_people"] = [{"name": z, "joined": s["present"] > 0 or s["speak"] > 0, "kind": kinds[z],
+                                  "last": s["last"].isoformat() if s["last"] else None} for z, s in order]
         export["people_header"] = ["name", "devices", "first_seen", "last_seen", "present_min", "camera_min",
                                    "camera_pct", "unmuted_min", "talk_min", "turns", "talk_share_pct", "raises",
                                    "hand_up_min", "reactions", "chat_messages", "rooms"] + (

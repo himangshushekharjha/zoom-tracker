@@ -9,6 +9,7 @@ import csv
 import difflib
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 MIN_SCORE = 0.85
@@ -81,14 +82,22 @@ def load_roster(path) -> Roster | None:
 
 # ---- name matching -------------------------------------------------------------------------------------
 
-def is_guest_name(zoom_name: str) -> bool:
-    """True for "Guest / Inviter": a slash with something on both sides. A slash in brackets, in pronouns or in
-    "w/" (with) does not count."""
-    plain, found = _PRONOUNS_RE.sub(" ", zoom_name or ""), 1
+def plain(zoom_name: str) -> str:
+    """The name without pronouns, anything in brackets and "w/" (with)."""
+    text, found = _PRONOUNS_RE.sub(" ", zoom_name or ""), 1
     while found:  # innermost brackets first
-        plain, found = _BRACKETS_RE.subn(" ", plain)
-    before, _, after = _WITH_RE.sub(" ", plain).partition("/")
-    return any(c.isalnum() for c in before) and any(c.isalnum() for c in after)
+        text, found = _BRACKETS_RE.subn(" ", text)
+    return _WITH_RE.sub(" ", text)
+
+
+def guest_part(zoom_name: str) -> str | None:
+    """The guest in "Guest / Inviter" (a slash with something on both sides, outside plain()'s removals), else None."""
+    before, _, after = plain(zoom_name).partition("/")
+    return before if any(c.isalnum() for c in before) and any(c.isalnum() for c in after) else None
+
+
+def is_guest_name(zoom_name: str) -> bool:
+    return guest_part(zoom_name) is not None
 
 
 def norm(name: str) -> str:
@@ -111,6 +120,12 @@ def compact(k: str) -> str:
     return "".join(sorted(toks(k)))
 
 
+def _whole(k: str) -> tuple:
+    """score() is 1.0 exactly when two names share one of these."""
+    return compact(k), "".join(toks(k))
+
+
+@lru_cache(maxsize=1 << 17)  # the live page asks about the same names again and again
 def score(a: str, b: str) -> float:
     """Similarity of two normalised names, 0..1 (1.0 = same words in any order / same letters when joined)."""
     ta, tb = set(toks(a)), set(toks(b))
@@ -149,19 +164,29 @@ def match_detail(roster: Roster, zoom_names) -> dict:
     forms = {}  # roster name -> [(normalised form, is_alias)]
     for p in roster.people.values():
         forms[p.name] = [(norm(p.name), False)] + [(norm(a), True) for a in p.aliases]
+    certain = ({}, {})  # compact / joined form -> who has it
+    for rname, fs in forms.items():
+        for f, _ in fs:
+            if f:
+                for found, k in zip(certain, _whole(f)):
+                    found.setdefault(k, set()).add(rname)
     pairs = []
     for z in zoom_names:
         nz = norm(z)
         if not nz:
             continue
         need = 1.0 if is_guest_name(z) else MIN_SCORE  # a guest is often named much like someone on the class list
-        for rname, fs in forms.items():
-            best = (0.0, "fuzzy")
+        sure = set().union(*(found.get(k, ()) for found, k in zip(certain, _whole(nz))))
+        # nothing can beat 1.0, so only they need looking at; a guest needs 1.0
+        for rname in sure or (() if need == 1.0 else forms):
+            fs, best = forms[rname], (0.0, "fuzzy")
             for f, is_alias in fs:
                 if not f:
                     continue
                 if f == nz:
                     cand = (1.0, "alias" if is_alias else "exact")
+                elif _whole(f)[0] == _whole(nz)[0] or _whole(f)[1] == _whole(nz)[1]:
+                    cand = (1.0, "fuzzy")
                 else:
                     cand = (score(nz, f), "fuzzy")
                 if cand[0] > best[0]:

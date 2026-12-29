@@ -494,8 +494,8 @@ def _person(path: Path, name: str):
     return header, rows, mine
 
 
-def add_alias(root: Path, seminar: str, name: str, alias: str) -> None:
-    """Remember that `alias` (a Zoom name) is this person."""
+def add_alias(root: Path, seminar: str, name: str, alias: str) -> bool:
+    """Remember that `alias` (a Zoom name) is this person. False if the list already said so."""
     cleaned = _clean_value(alias)
     if not cleaned:
         raise ListError("That alias has no name in it.")
@@ -503,9 +503,10 @@ def add_alias(root: Path, seminar: str, name: str, alias: str) -> None:
     with _LOCK:
         header, rows, mine = _person(path, name)
         if any(a.casefold() == cleaned.casefold() for r in mine for a in _split_aliases(r["aliases"])):
-            return
+            return False
         mine[0]["aliases"] = "|".join([*_split_aliases(mine[0]["aliases"]), cleaned])
         _write(path, header, rows)
+        return True
 
 
 def remove_alias(root: Path, seminar: str, name: str, alias: str) -> None:

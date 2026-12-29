@@ -67,8 +67,11 @@ def test_every_input_has_a_label():
     assert len(inputs) >= 4  # seminar, pasted list, file, stop time
     for attrs, inside in inputs:
         assert inside or attrs.get("id") in labelled, attrs
-    assert not re.search(r"createElement\(\s*['\"](?:input|textarea|select)|make\(\s*['\"](?:input|textarea|select)",
-                         read("app.js"))
+    script = read("app.js")
+    assert not re.search(r"(?:createElement|make)\(\s*['\"](?:input|textarea)", script)
+    # the attendance panel's name pickers: made in one place, which names them
+    assert len(re.findall(r"(?:createElement|make)\(\s*['\"]select", script)) == 1
+    assert "select.setAttribute('aria-label', label)" in script
 
 
 def test_every_route_used_exists():
@@ -78,7 +81,8 @@ def test_every_route_used_exists():
     assert {path for _, path in used} == set(re.findall(r"'(/api/[^'?]*)", script))  # none called another way
     assert {("GET", "/api/state"), ("GET", "/api/sessions"), ("GET", "/api/class-list"),
             ("POST", "/api/class-list/preview"), ("POST", "/api/class-list"), ("POST", "/api/start"),
-            ("POST", "/api/stop"), ("POST", "/api/session/rebuild"), ("POST", "/api/session/delete")} <= used
+            ("POST", "/api/stop"), ("POST", "/api/session/rebuild"), ("POST", "/api/session/delete"),
+            ("GET", "/api/session/attendance"), ("POST", "/api/choice")} <= used
     for kind in ("html", "xlsx", "live"):
         assert web_app._REPORT_RE.fullmatch(f"/report/2026-01-07-1500-demo-seminar/{kind}")
         assert f"reportUrl(id, '{kind}')" in script or f", '{kind}')" in script

@@ -18,6 +18,7 @@ const ui = {
   starting: false, startedId: null, startError: '',
   confirmStop: false, stopping: null, stopError: '',
   confirmDelete: null, busy: {}, errors: {},       // by session id
+  open: {},          // by session id: an attendance panel opened or closed by hand
   typedName: false,
 };
 // The class list: what is saved for `savedFor`, and the draft not yet saved.
@@ -49,7 +50,7 @@ async function call(method, url, body, timeout) {
   return data;
 }
 
-const get = (url) => call('GET', url, undefined, 30000);
+const get = (url, timeout = 30000) => call('GET', url, undefined, timeout);
 
 // Start takes up to 20 s, so no time limit. "Busy saving" answers are asked again a few times.
 async function post(url, body) {
@@ -99,6 +100,7 @@ async function poll() {
       if (state) forgetGone();
       apply(state, sessions);
       render();
+      pollAttendance();
     }
   } catch (e) {
     console.error(e);
@@ -136,7 +138,10 @@ function apply(state, sessions) {
   if (state) {
     const before = ui.state && ui.state.active;
     const active = state.active;
-    if (before && !active) ui.errors = {};  // a row's "still recording" is over when that ends
+    if (before && !active) {
+      ui.errors = {};  // a row's "still recording" is over when that ends
+      forgetAttendance(before.id);  // its panel starts afresh under Past sessions
+    }
     ui.state = state;
     if (active && active.state !== 'starting') {
       watch(active.id);
@@ -229,12 +234,16 @@ function render() {
   else renderSteps();
   if (mode === 'idle' || mode === 'starting') renderStart(mode);
   if (mode === 'recording') renderRecording(active);
-  if (mode === 'building') text($('building-seminar'), title(active));
+  if (mode === 'building') {
+    text($('building-seminar'), title(active));
+    forgetAttendance(active.id);  // the report being built has what was chosen so far
+  }
   renderNames();
   renderPast();
   // what had the focus is gone: the action box takes it
   const box = $('action');
-  if ((box.contains(held) && (held.disabled || held.closest('[hidden]'))) || (locked && $('steps').contains(held))) {
+  const stayed = document.activeElement === held || document.activeElement === document.body;  // not moved on above
+  if (stayed && ((box.contains(held) && (held.disabled || held.closest('[hidden]'))) || (locked && $('steps').contains(held)))) {
     box.focus({preventScroll: true});
   }
   // bring the box into view when it starts to matter, and then leave the page alone
@@ -301,6 +310,9 @@ function renderRecording(a) {
   $('stop').hidden = ui.confirmStop;
   $('stop-confirm').hidden = !ui.confirmStop;
   note($('stop-error'), ui.stopError);
+  const panel = panelFor(a.id);
+  if ($('rec-attendance').firstChild !== panel.node) $('rec-attendance').replaceChildren(panel.node);
+  renderAttendance(panel, a.seminar, true);
 }
 
 // ---- past sessions ---------------------------------------------------------------------------------
@@ -308,7 +320,8 @@ function renderRecording(a) {
 // Keeps one element per key, rebuilt only when its data changes, so that polling leaves the focus alone.
 function keyed(parent, items, key, signature, build) {
   const focused = parent.contains(document.activeElement) ? document.activeElement : null;
-  const holder = focused && focused.closest('[data-key]').dataset.key;
+  const held = focused && Array.from(parent.children).find((node) => node.contains(focused));
+  const holder = held && held.dataset.key;  // the item of this list, not of a list inside it
   const keys = new Set(items.map(key));
   for (const node of Array.from(parent.children)) if (!keys.has(node.dataset.key)) node.remove();
   const old = new Map(Array.from(parent.children, (node) => [node.dataset.key, node]));
@@ -348,7 +361,8 @@ function link(label, className, act, href) {
   return node;
 }
 
-const rowData = (s) => JSON.stringify([s, ui.confirmDelete === s.id, !!ui.busy[s.id], ui.errors[s.id] || '', isNews(s)]);
+const isOpen = (s) => !!s.seminar && s.state !== 'finishing' && (ui.open[s.id] ?? (isNews(s) && s.state === 'done'));
+const rowData = (s) => JSON.stringify([s, ui.confirmDelete === s.id, !!ui.busy[s.id], ui.errors[s.id] || '', isNews(s), isOpen(s)]);
 
 function finishButton(s, className) {
   const node = button(ui.busy[s.id] ? 'Starting…' : 'Finish the report', className, 'finish', () => finish(s.id));
@@ -401,10 +415,16 @@ function pastRow(s) {
     } else if (s.seminar) {
       actions.append(finishButton(s, 'second'));
     }
+    if (s.seminar) {
+      const toggle = button('Attendance', 'second', 'attendance', () => { ui.open[s.id] = !isOpen(s); render(); });
+      toggle.setAttribute('aria-expanded', String(isOpen(s)));
+      actions.append(toggle);
+    }
     actions.append(button('Delete', 'quiet', 'delete', () => askDelete(s.id, s.id)));
     row.append(actions);
   }
   if (ui.errors[s.id]) row.append(errorLine(ui.errors[s.id]));
+  if (isOpen(s)) row.append(panelFor(s.id).node);
   return row;
 }
 
@@ -414,6 +434,16 @@ function renderPast() {
   const past = ui.sessions.filter((s) => s.id !== current && s.state !== 'recording');
   past.sort((a, b) => isNews(b) - isNews(a));  // the report just built comes first
   keyed($('past'), past, (s) => s.id, rowData, pastRow);
+  for (const s of past) {
+    if (s.state === 'finishing') forgetAttendance(s.id);
+    if (!isOpen(s)) continue;
+    const panel = panelFor(s.id);
+    renderAttendance(panel, s.seminar, false);
+    if (panel.fetchedFor !== s.state) {  // just opened, rebuilt, or a choice elsewhere
+      panel.fetchedFor = s.state;
+      loadAttendance(panel);
+    }
+  }
   $('no-past').hidden = past.length > 0;
   const news = past.find(isNews);
   const shown = news ? news.id + news.state : '';
@@ -452,6 +482,8 @@ async function finish(id) {
   const done = await onSession(id, () => post('/api/session/rebuild', {id}));
   if (done) {
     watch(id);
+    delete ui.open[id];  // the new report opens its panel
+    forgetAttendance(id);
     const found = (ui.sessions || []).find((s) => s.id === id);
     if (found) found.state = 'finishing';  // until the server says so
     ui.state.stopped = false;
@@ -465,8 +497,283 @@ async function remove(id) {
   if (await onSession(id, () => post('/api/session/delete', {id}))) {
     ui.confirmDelete = null;
     ui.sessions = ui.sessions.filter((s) => s.id !== id);
+    delete panels[id];
   }
   refresh();
+}
+
+// ---- attendance ------------------------------------------------------------------------------------
+
+// One panel per session, the same in the action box and in a past row. It is built once and then only its
+// texts and list items change, so that polling leaves the focus, the scrolling and an open list alone.
+const panels = {};
+
+function panelFor(id) {
+  if (panels[id]) return panels[id];
+  const p = {id, seminar: '', data: null, asked: 0, fetchedFor: null, loadError: '', error: '',
+    busy: false, loading: false, chose: false, copied: '', manual: false};
+  p.node = make('div', 'attendance');
+  p.node.tabIndex = -1;
+  p.node.setAttribute('role', 'group');
+  p.node.setAttribute('aria-label', 'Attendance');
+  const add = (node, parent = p.node) => { parent.append(node); return node; };
+  p.message = add(make('p', 'hint'));
+  p.summary = add(make('p', 'name'));
+  p.unsorted = add(make('p', 'strong'));
+  p.warning = add(make('p', 'tip'));
+  const actions = add(make('div', 'row'));
+  p.copy = add(button('Copy for WhatsApp', 'second', 'copy', () => copyText(p)), actions);
+  p.rebuild = add(button('Rebuild', 'second', 'rebuild', () => finish(id)), actions);
+  p.rebuildHint = add(make('p', 'hint'));
+  p.status = add(make('p', 'strong'));
+  p.status.setAttribute('role', 'status');
+  p.area = add(make('pre', 'copytext'));
+  p.area.tabIndex = 0;
+  p.area.setAttribute('aria-label', 'Text for WhatsApp');
+  p.problem = add(make('p', 'error'));
+  p.problem.setAttribute('role', 'status');
+  p.sort = add(make('div', 'box'));
+  add(make('h3', '', 'Unsorted names'), p.sort);
+  p.allGuests = add(button('All are guests', 'second', 'all-guests', () => choose(p,
+    p.data.unknown.filter((u) => u.maybe_guest).map((u) => ({name: u.name, action: 'guest'})))), p.sort);
+  p.unknown = add(make('ul', 'people'), p.sort);
+  p.folds = {};
+  for (const [key, label] of [['attended', 'Attended'], ['guests', 'Guests'], ['not_joined', 'Not joined'],
+    ['team', 'Hosts and helpers'], ['choices', 'Your choices']]) {
+    const fold = add(make('details'));
+    p.folds[key] = {fold, label, head: add(make('summary', '', label), fold), list: add(make('ul', 'people'), fold)};
+  }
+  panels[id] = p;
+  return p;
+}
+
+// Read again when next shown; what was chosen before this is in the report.
+function forgetAttendance(id) {
+  const p = panels[id];
+  if (p) Object.assign(p, {chose: false, fetchedFor: null, copied: '', manual: false, error: ''});
+}
+
+async function loadAttendance(p) {
+  const asked = ++p.asked;
+  p.loading = true;
+  try {
+    // the first look at a big class list can take a while
+    const data = await get('/api/session/attendance?id=' + encodeURIComponent(p.id), 180000);
+    if (asked !== p.asked) return;
+    p.data = data;
+    p.loadError = '';
+  } catch (e) {
+    if (asked !== p.asked) return;
+    p.loadError = e.retry ? p.loadError : e.message;
+    p.failed = true;  // the next poll asks again
+  }
+  p.loading = false;
+  render();
+}
+
+// While recording the list changes all the time; a past session only when something was done to it.
+function pollAttendance() {
+  const active = ui.state && ui.state.active;
+  if (active && active.state === 'recording' && !panelFor(active.id).loading) loadAttendance(panelFor(active.id));
+  for (const p of Object.values(panels)) {
+    if (p.failed) { p.failed = false; p.fetchedFor = null; }
+  }
+}
+
+async function choose(p, choices) {
+  if (p.busy) return;  // not disabled buttons: the focus would be lost
+  p.busy = true;
+  p.error = '';
+  try {
+    for (const choice of choices) {
+      await post('/api/choice', {seminar: p.seminar, ...choice});
+      p.chose = true;
+    }
+  } catch (e) {
+    p.error = e.message;
+  }
+  p.busy = false;
+  for (const other of Object.values(panels)) other.fetchedFor = null;  // choices hold for every session of a seminar
+  p.fetchedFor = p.node.closest('#past') ? (ui.sessions.find((s) => s.id === p.id) || {}).state : null;
+  await loadAttendance(p);
+}
+
+async function copyText(p) {
+  const value = p.data.text;
+  try {
+    await navigator.clipboard.writeText(value);
+    p.manual = false;
+    p.copied = 'Copied. Paste it into WhatsApp.';
+  } catch {
+    p.manual = true;
+    p.copied = "Couldn't copy by itself. The text is selected: press Ctrl+C.";
+  }
+  render();
+  if (p.manual) {
+    p.area.focus();
+    window.getSelection().selectAllChildren(p.area);
+  }
+}
+
+function picker(prompt, label, groups) {
+  const select = make('select');
+  select.dataset.act = 'pick';
+  select.setAttribute('aria-label', label);
+  const first = make('option', '', prompt);
+  first.value = '';
+  select.append(first);
+  for (const [heading, names] of groups) {
+    if (!names.length) continue;
+    const group = make('optgroup');
+    group.label = heading;
+    group.append(...names.map((name) => {
+      const option = make('option', '', name);
+      option.value = name;
+      return option;
+    }));
+    select.append(group);
+  }
+  return select;
+}
+
+function small(label, spoken, act, run) {
+  const node = button(label, 'second small', act, run);
+  node.setAttribute('aria-label', `${label}: ${spoken}`);
+  return node;
+}
+
+// The button that uses what is picked; with nothing picked it goes to the list instead.
+const pickButton = (label, spoken, select, run) =>
+  small(label, spoken, 'use', () => (select.value ? run(select.value) : select.focus()));
+
+function unknownItem(p, u) {
+  const item = make('li');
+  item.append(make('span', 'who', u.name));
+  const actions = make('div', 'row');
+  if (p.data.roster.length) {
+    const likely = new Set(u.suggest);
+    const select = picker('Pick from the class list…', `Who is ${u.name}?`,
+      [['Likely', u.suggest], ['Class list', p.data.roster.filter((n) => !likely.has(n))]]);
+    actions.append(select, pickButton('Same person', u.name, select,
+      (person) => choose(p, [{name: u.name, action: 'person', person}])));
+  }
+  actions.append(small('Guest', u.name, 'guest', () => choose(p, [{name: u.name, action: 'guest'}])),
+    small("Don't count", u.name, 'skip', () => choose(p, [{name: u.name, action: 'skip'}])));
+  item.append(actions);
+  return item;
+}
+
+function attendedItem(p, name) {
+  const item = make('li');
+  item.append(make('span', 'who', name));
+  if (p.seminar) item.append(small("Don't count", name, 'skip', () => choose(p, [{name, action: 'skip'}])));
+  return item;
+}
+
+function guestItem(p, name) {
+  const item = make('li');
+  item.append(make('span', 'who', name));
+  const others = p.data.guests.filter((g) => g !== name);
+  if (others.length) {
+    const actions = make('div', 'row');
+    const select = picker('Same guest as…', `${name} is the same guest as`, [['Guests', others]]);
+    actions.append(select, pickButton('Merge', name, select,
+      (person) => choose(p, [{name, action: 'guest', person}])));
+    item.append(actions);
+  }
+  return item;
+}
+
+const plainItem = (p, name) => make('li', '', name);
+
+function choiceItem(p, choice) {
+  const item = make('li');
+  item.append(make('span', 'who', choice.label),
+    small('Undo', choice.label, 'undo', () => choose(p, [{name: choice.name, action: 'undo'}])));
+  return item;
+}
+
+// Items keyed by name; one with its list open is left as it is until the focus moves on.
+function listItems(p, list, items, key, data, build) {
+  const old = new Map(Array.from(list.children, (node) => [node.dataset.key, node]));
+  const signature = (item) => {
+    const node = old.get(key(item));
+    if (node && node.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') {
+      return node.dataset.signature;
+    }
+    return JSON.stringify(data(item));
+  };
+  keyed(list, items, key, signature, (item) => {
+    const node = build(p, item);
+    const before = old.get(key(item));
+    const picked = before && before.querySelector('select');
+    const select = node.querySelector('select');
+    if (picked && select) {
+      select.value = picked.value;
+      if (select.selectedIndex < 0) select.value = '';
+    }
+    return node;
+  });
+}
+
+function renderAttendance(p, seminar, recording) {
+  p.seminar = seminar;
+  const data = p.data;
+  const found = !!(data && data.available);
+  const held = p.node.contains(document.activeElement) ? document.activeElement : null;
+  const at = held ? Array.from(p.unknown.children).findIndex((node) => node.contains(held)) : -1;
+  let message = '';
+  if (!data) message = p.loadError || 'Reading the attendance…';
+  else if (!data.available) {
+    message = recording ? 'Attendance appears here in a moment.'
+      : "Attendance isn't available for this recording. Rebuild the report to get it.";
+  }
+  note(p.message, message);
+  note(p.summary, found && `Attended: ${data.attended.length} · Guests: ${data.guests.length}`);
+  const unsorted = found ? data.unknown.length : 0;
+  note(p.unsorted, unsorted && (unsorted === 1 ? "1 name is still unsorted. It isn't in the text."
+    : `${unsorted} names are still unsorted. They aren't in the text.`));
+  note(p.warning, found && data.warning);
+  p.copy.hidden = !found;
+  const offer = !recording && !!data && (!data.available || p.chose);
+  p.rebuild.hidden = !offer;
+  text(p.rebuild, ui.busy[p.id] ? 'Starting…' : 'Rebuild');
+  note(p.rebuildHint, offer && found && "Rebuild to put class-list matches into the report. Guest and Don't count choices show only here.");
+  if (found && p.copiedText !== data.text) {  // what was copied is out of date
+    if (p.copiedText !== undefined && document.activeElement !== p.area) { p.copied = ''; p.manual = false; }
+    p.copiedText = data.text;
+  }
+  note(p.status, p.copied);
+  if (p.manual) text(p.area, data.text);  // unchanged text keeps its selection
+  p.area.hidden = !p.manual;
+  note(p.problem, p.error || (data ? p.loadError : ''));
+  p.sort.hidden = !unsorted;
+  p.allGuests.hidden = !(found && data.unknown.some((u) => u.maybe_guest));
+  for (const {fold} of Object.values(p.folds)) fold.hidden = !found;
+  if (found) {
+    listItems(p, p.unknown, data.unknown, (u) => u.name, (u) => [u, data.roster], unknownItem);
+    const lists = {
+      attended: [attendedItem, (n) => n, (n) => n],
+      guests: [guestItem, (n) => n, (n) => [n, data.guests]],
+      not_joined: [plainItem, (n) => n, (n) => n],
+      team: [plainItem, (n) => n, (n) => n],
+      choices: [choiceItem, (c) => c.name + '\n' + c.label, (c) => c],
+    };
+    for (const [name, [build, key, signed]] of Object.entries(lists)) {
+      const part = p.folds[name];
+      // two guests or two helpers can be shown the same way
+      const items = name === 'choices' ? data[name] : Array.from(new Set(data[name]));
+      text(part.head, `${part.label} (${data[name].length})`);
+      part.fold.hidden = !data[name].length;
+      listItems(p, part.list, items, key, signed, build);
+    }
+  }
+  // what had the focus is gone: the next unsorted name, else the panel
+  if (held && (!held.isConnected || held.closest('[hidden]'))) {
+    const next = p.unknown.children[Math.min(at, p.unknown.children.length - 1)];
+    const control = at >= 0 && next && !p.sort.hidden && next.querySelector('select, button');
+    (control || p.node).focus({preventScroll: true});
+  }
 }
 
 // ---- seminar name and class list -------------------------------------------------------------------

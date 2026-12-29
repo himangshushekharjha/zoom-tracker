@@ -63,9 +63,20 @@ dt{font-size:14px;color:var(--text2)}
 dd{margin:0;white-space:nowrap;font-size:26px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums}
 .confirm{border-color:var(--danger)}
 .sessions{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
-.sessions li{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.sessions>li{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .sessions .title{font-weight:600}
-.sessions li.news{border:3px solid var(--good)}
-.sessions li.news.bad{border-color:var(--danger)}
+.sessions>li.news{border:3px solid var(--good)}
+.sessions>li.news.bad{border-color:var(--danger)}
 .news .headline{font-size:20px;font-weight:700;color:var(--good)}
 .news.bad .headline{color:var(--danger)}
+/* attendance */
+.attendance{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--border);padding-top:12px;min-width:0}
+h3{margin:0;font-size:16px}
+select{min-height:44px;max-width:100%;padding:8px 10px;border:1px solid var(--field);border-radius:8px;background:var(--surface);color:var(--text);font:inherit}
+.small{font-size:14px;padding:6px 12px}
+summary{min-height:44px;padding:10px 0;font-weight:600;cursor:pointer}
+.people{list-style:none;margin:0;padding:0}
+.people>li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--border)}
+.who{font-weight:600;min-width:0}
+.copytext{margin:0;padding:10px 12px;max-height:220px;overflow:auto;white-space:pre-wrap;border:1px solid var(--field);border-radius:8px;font:inherit;user-select:all}
+.people .row{gap:8px;min-width:0}

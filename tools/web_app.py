@@ -17,6 +17,7 @@ import threading
 import time
 import traceback
 import unicodedata
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
@@ -25,14 +26,19 @@ from urllib.parse import parse_qs
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
+import attendance  # noqa: E402
 import class_list  # noqa: E402
 import recording  # noqa: E402
 import session  # noqa: E402
+import roster as rostermod  # noqa: E402
 import session_store as store  # noqa: E402
 from timeutil import zone  # noqa: E402
 
 MAX_BODY = 8 * 1024 * 1024
 MAX_SEMINAR = 100
+MAX_ZOOM_NAME = 300
+UNREAD_CHOICES = ("Your saved choices can't be read, so they aren't used. A new choice starts afresh and keeps the old "
+                  "file beside the class list.")
 WATCH_EVERY = 2.0  # s between looks at whether the Zoom check must pause
 JUST_STOPPED = timedelta(hours=1)  # how long a recording that stopped by itself is worth carrying on
 PAGE_FILES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
@@ -93,6 +99,14 @@ def _session(app: "App", sid: str):
     if s is None:
         raise Refused(400, "That recording doesn't exist.")
     return s
+
+
+def _zoom_name(value) -> str:
+    """A name as Zoom showed it. It is kept as it is: choices are looked up by it."""
+    if not (isinstance(value, str) and value.strip() and len(value) <= MAX_ZOOM_NAME
+            and not any(unicodedata.category(c) in ("Cc", "Cs") for c in value)):
+        raise Refused(400, "That name can't be used.")
+    return value
 
 
 # ---- what the page is told ----------------------------------------------------------------------------
@@ -242,6 +256,53 @@ def post_class_list(app, query, body):
     return {"saved": saved, "seminar": seminar}
 
 
+# ---- attendance ---------------------------------------------------------------------------------------
+
+def get_attendance(app, query, body):
+    s = _session(app, _id({"id": query.get("id", [""])[0]}))
+    state = "finishing" if app.recorder.building(s.id) else s.state
+    try:
+        path = recording.live_json(app.root, s.id, state)
+        zoom = json.loads(store._retry(lambda: path.read_text(encoding="utf-8")))["zoom_people"]
+        if not isinstance(zoom, list):
+            raise ValueError("not a list")
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return {"available": False, "state": state}
+    except OSError:
+        raise Refused(503, TRY_AGAIN, retry=True) from None
+    warning = ""
+    roster, choices = None, {"guest": {}, "person": {}, "skip": []}
+    try:
+        if s.seminar.strip():  # an old unnamed recording has no class list and no choices
+            roster = rostermod.load_roster(app.root / "rosters" / f"{store.seminar_slug(s.seminar)}.csv")
+            choices = attendance.read_choices(app.root, s.seminar)
+    except attendance.Damaged:
+        warning = UNREAD_CHOICES
+    except OSError:
+        raise Refused(503, TRY_AGAIN, retry=True) from None
+    found = attendance.summarise(zoom, roster, choices)
+    local = datetime.fromisoformat(s.started).astimezone(zone(s.utc_offset_min))
+    return {"available": True, "state": state, **asdict(found), "warning": warning,
+            "roster": sorted(roster.people, key=str.casefold) if roster else [],
+            "choices": attendance.applied(choices, zoom, roster),
+            "text": attendance.whatsapp_text(found, s.seminar or "Seminar", f"{local.day} {local:%b %Y}")}
+
+
+def post_choice(app, query, body):
+    seminar = _seminar(body.get("seminar"))
+    name, action, person = _zoom_name(body.get("name")), body.get("action"), body.get("person")
+    if action not in attendance.ACTIONS:
+        raise Refused(400, "That choice isn't known.")
+    if person is not None:
+        person = _zoom_name(person)
+    try:
+        attendance.choose(app.root, seminar, name, action, person)
+    except OSError:
+        raise Refused(503, "Couldn't save your choice. Close the class list if it is open, and try again.",
+                      retry=True) from None
+    return {"ok": True}
+
+
 # ---- recording ----------------------------------------------------------------------------------------
 
 def post_start(app, query, body):
@@ -333,6 +394,8 @@ ROUTES = {
     ("GET", "/api/class-list"): get_class_list,
     ("POST", "/api/class-list/preview"): post_preview,
     ("POST", "/api/class-list"): post_class_list,
+    ("GET", "/api/session/attendance"): get_attendance,
+    ("POST", "/api/choice"): post_choice,
     ("POST", "/api/start"): post_start,
     ("POST", "/api/stop"): post_stop,
     ("POST", "/api/session/rebuild"): post_rebuild,

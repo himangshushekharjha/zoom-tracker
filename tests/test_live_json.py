@@ -143,3 +143,9 @@ def test_session_runs_use_the_sessions_time_zone(tmp_path, extra, page):
     text = " ".join(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style).*?</(script|style)>", " ", html, flags=re.S)).split())
     assert "UTC+01:00" in text and not re.search(r"\bIST\b", text)
     assert "15:15" in text and f"data/raw/{sid}" in text
+
+
+def test_live_json_says_when_each_name_was_last_seen(data):
+    assert run(data) == 0
+    seen = {p["name"]: datetime.fromisoformat(p["last"]) for p in read(data / "raw" / DATE)["zoom_people"]}
+    assert seen["Bob"] < seen["Ann"]
