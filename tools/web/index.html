@@ -34,6 +34,7 @@
         <button id="list-change" type="button" class="second">Change</button>
       </div>
       <div id="list-edit">
+        <p id="list-replace" class="strong" hidden></p>
         <p class="hint">The names of the people you expect. It is used to show who didn't join.</p>
         <label for="paste">Paste the names, one per line</label>
         <textarea id="paste" rows="6" spellcheck="false"></textarea>
@@ -42,7 +43,7 @@
         <div id="preview" hidden>
           <p id="preview-summary" class="strong" role="status"></p>
           <ul id="preview-names" class="names" tabindex="0" aria-label="Names that will be saved"></ul>
-          <p class="hint">Something wrong? Edit the text above, or upload a corrected file.</p>
+          <p id="preview-fix" class="hint"></p>
         </div>
         <p id="list-error" class="error" role="alert" hidden></p>
         <div class="row">

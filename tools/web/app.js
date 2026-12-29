@@ -24,7 +24,7 @@ const ui = {
 };
 // The class list: what is saved for `savedFor`, and the draft not yet saved.
 const list = {savedFor: null, saved: 0, asking: null, changing: false, preview: null, pending: false, saving: false,
-  error: '', seq: 0};
+  error: '', seq: 0, file: ''};  // file: the uploaded file the preview came from
 
 // ---- the server ------------------------------------------------------------------------------------
 
@@ -90,11 +90,25 @@ async function poll() {
   }
   if (asked === generation) {
     ui.problem = problem;
-    if (!problem) apply(state, sessions);
+    if (!problem) {
+      forgetGone();
+      apply(state, sessions);
+    }
     render();
   }
   polling = false;
   if (again || asked !== generation) { again = false; poll(); } else timer = setTimeout(poll, POLL_MS);
+}
+
+// An action that got no answer said so under its button; the server answers again.
+function forgetGone() {
+  if (ui.startError === GONE) ui.startError = '';
+  if (ui.stopError === GONE) ui.stopError = '';
+  for (const id of Object.keys(ui.errors)) if (ui.errors[id] === GONE) delete ui.errors[id];
+  if (list.error === GONE) {
+    list.error = '';
+    if ($('paste').value.trim() && !list.preview) pasted();  // ask for the preview again
+  }
 }
 
 // After an action: what is on its way is out of date.
@@ -113,7 +127,7 @@ function apply(state, sessions) {
   if (state) {
     ui.state = state;
     const active = state.active;
-    if (active) watch(active.id);
+    if (active && !ui.starting) watch(active.id);  // start() watches the one that did start
     if (!active || active.id !== ui.stopping || active.state !== 'recording') ui.stopping = null;
     if (!active || active.state !== 'recording') { ui.confirmStop = false; ui.stopError = ''; }
     if (ui.startedId) { ui.starting = false; ui.startedId = null; }
@@ -493,6 +507,8 @@ function renderList() {
   $('list-saved').hidden = !summary;
   $('list-edit').hidden = summary;
   if (saved) text($('list-count'), `${people(list.saved)} saved`);
+  note($('list-replace'), saved &&
+    `This replaces the ${people(list.saved)} saved now. Paste the full list, not only the changes.`);
   const preview = list.preview;
   $('preview').hidden = !preview;
   const names = preview ? [...new Set(preview.rows.map((r) => r.name))] : [];
@@ -500,8 +516,11 @@ function renderList() {
     const left = [];
     if (preview.duplicates) left.push(preview.duplicates === 1 ? '1 duplicate' : `${preview.duplicates} duplicates`);
     if (preview.skipped) left.push(preview.skipped === 1 ? '1 line without a name' : `${preview.skipped} lines without a name`);
-    const found = names.length ? `${people(names.length)} found, not saved yet.` : 'No names found yet.';
+    let found = names.length ? `${people(names.length)} found, not saved yet.` : 'No names found yet.';
+    if (list.file) found = `From ${list.file}: ${found}`;
     text($('preview-summary'), left.length ? `${found} Left out: ${left.join(' and ')}.` : found);
+    text($('preview-fix'), list.file ? 'Something wrong? Correct the file and upload it again, or paste the names instead.'
+      : 'Something wrong? Edit the text above.');
     const items = $('preview-names');
     if (items.dataset.names !== JSON.stringify(names)) {
       items.dataset.names = JSON.stringify(names);
@@ -522,6 +541,7 @@ function dropDraft() {
   list.preview = null;
   list.pending = false;
   list.error = '';
+  list.file = '';
   $('paste').value = '';
   $('file').value = '';
 }
@@ -548,6 +568,7 @@ function pasted() {
   const seq = ++list.seq;
   const value = $('paste').value;
   list.error = '';
+  list.file = '';
   ui.startError = '';
   list.pending = !!value.trim();
   if (!list.pending) list.preview = null;
@@ -566,6 +587,7 @@ function chosen() {
     return;
   }
   const seq = list.seq;
+  list.file = file.name;
   list.pending = true;
   const reader = new FileReader();
   reader.onload = () => {
