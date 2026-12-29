@@ -18,10 +18,11 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import session  # noqa: E402
 import session_store as store  # noqa: E402
+from rawnames import meeting_rows  # noqa: E402
 from session_store import Session  # noqa: E402
 from timeutil import parse_until  # noqa: E402
 
-START_TIMEOUT = 10.0       # s for the runner to show its pid
+START_TIMEOUT = 60.0       # s for the runner to show its pid; a slow PC takes tens of seconds
 ALERT_AFTER = 120.0        # s without a good read of the Participants list
 ROOMS_STALE_AFTER = 120.0  # s
 LIVE_STATES = ("recording", "finishing")
@@ -60,7 +61,10 @@ class _Tail:
             self.last_good = self.newest
             expected, items = record.get("expected"), record.get("items")
             # the header count: a read that missed rows must not look like people leaving
-            self.count = expected if isinstance(expected, int) else len(items or [])
+            rows, joined, _ = meeting_rows(items or [])  # not the waiting room
+            if joined is not None:
+                expected = joined
+            self.count = expected if isinstance(expected, int) else len(rows)
             self.highest = max(self.highest, self.count)
 
 

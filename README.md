@@ -39,6 +39,10 @@ sessions started from the command line and for recordings in plain date folders.
   same seminar again to continue it, or rebuild the report.
 
 To stop early, press Ctrl+C in that window or run `powershell -File tools\stop_session.ps1`.
+Stop before you end the Zoom meeting, so the last chat messages are saved.
+
+People still in Zoom's waiting room don't count as present or joined; they count from when they are let in.
+Whoever Zoom marks as host or co-host counts as a host, unless the class list gives them another role.
 
 ## Before you start: Zoom checklist
 

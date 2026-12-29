@@ -18,6 +18,7 @@ import pytest
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(TOOLS))
 import recording  # noqa: E402
+import session  # noqa: E402
 import session_store as store  # noqa: E402
 
 NOW = datetime(2026, 1, 7, 15, 0, tzinfo=timezone.utc)
@@ -649,3 +650,8 @@ def test_a_failed_carry_on_leaves_the_recording_as_it_was(tools, data, recorders
     rec.runner = tools / "session.py"
     rec.finish(old.id)                                                 # "Finish the report" still works
     wait_until(lambda: state(data, old.id) == "done")
+
+
+def test_a_slow_pc_gets_a_minute_to_start_and_counts_as_starting_all_along():
+    assert recording.START_TIMEOUT == 60
+    assert session.STARTING_FOR > timedelta(seconds=recording.START_TIMEOUT)

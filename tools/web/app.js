@@ -150,8 +150,11 @@ function apply(state, sessions) {
     if (before && before.state === 'starting' && !active && !ui.starting && !ui.startError) {  // started elsewhere
       ui.startError = "The recording didn't start. Press Start recording to try again.";
     }
-    if (!active || active.id !== ui.stopping || active.state !== 'recording') ui.stopping = null;
-    if (!active || active.state !== 'recording') { ui.confirmStop = false; ui.stopError = ''; }
+    // Stop also works while it is still starting
+    const stoppable = !!active && (active.state === 'recording' || active.state === 'starting');
+    if (!stoppable || active.id !== ui.stopping) ui.stopping = null;
+    if (!active || active.state !== 'recording') ui.confirmStop = false;
+    if (!stoppable) ui.stopError = '';
     if (ui.startedId) { ui.starting = false; ui.startedId = null; }
     if (active) {
       $('seminar').value = active.seminar;
@@ -987,11 +990,17 @@ function renderStart(mode) {
   text($('start'), starting ? 'Starting…' : plain ? 'Start recording' : 'Start anyway');
   $('start').disabled = starting || !name;
   let hint = '';
-  if (starting) hint = 'This can take up to 20 seconds.';
+  if (starting) hint = 'This can take up to a minute.';
   else if (!name) hint = 'Type the seminar name (step 1) to start.';
   else if (list.savedFor === name && !list.saved && !hasDraft()) hint = "No class list: the report won't show who didn't join.";
   text($('start-note'), hint);
-  note($('start-error'), ui.startError);
+  // nothing is recorded yet, so this Stop doesn't ask first
+  const active = ui.state.active;
+  const stopping = !!active && ui.stopping === active.id;
+  $('start-stop').hidden = !(starting && active && active.state !== 'finishing');
+  text($('start-stop'), stopping ? 'Stopping…' : 'Stop');
+  $('start-stop').disabled = stopping;
+  note($('start-error'), ui.startError || (starting && ui.stopError));
 }
 
 async function start() {
@@ -1044,7 +1053,7 @@ async function stop() {
     ui.stopError = e.message;
   }
   refresh();
-  if (ui.stopError) $('stop').focus();
+  if (ui.stopError) $(boxMode() === 'starting' ? 'start-stop' : 'stop').focus();
 }
 
 // ---- wiring ----------------------------------------------------------------------------------------
@@ -1068,6 +1077,7 @@ $('list-save').addEventListener('click', saveList);
 $('list-change').addEventListener('click', () => { list.changing = true; render(); $('paste').focus(); });
 $('list-clear').addEventListener('click', () => { dropDraft(); list.changing = false; ui.startError = ''; render(); });
 $('start').addEventListener('click', start);
+$('start-stop').addEventListener('click', stop);
 $('stop').addEventListener('click', () => askStop(true));
 $('stop-no').addEventListener('click', () => askStop(false));
 $('stop-yes').addEventListener('click', stop);

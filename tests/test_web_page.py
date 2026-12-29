@@ -129,3 +129,11 @@ def test_one_light_look_with_readable_text():
 def test_page_files_are_the_ones_the_server_serves(name):
     assert name in {file for file, _ in web_app.PAGE_FILES.values()}
     assert (WEB / name).is_file()
+
+
+def test_stop_is_reachable_while_starting_and_the_chat_warning_stays_beside_stop():
+    html = (Path(__file__).resolve().parent.parent / "tools" / "web" / "index.html").read_text(encoding="utf-8")
+    recording_box = html[html.index('id="box-recording"'):html.index('id="box-building"')]
+    line = "Press Stop before you end the Zoom meeting, so the last chat messages are saved."
+    assert line in recording_box[:recording_box.index('id="stop-confirm"')]
+    assert 'id="start-stop"' in html[html.index('id="box-start"'):html.index('id="box-recording"')]

@@ -26,7 +26,7 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rawnames import parse_rooms, person  # noqa: E402
+from rawnames import in_meeting, meeting_rows, parse_rooms, person  # noqa: E402
 from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
@@ -56,15 +56,17 @@ def read_panel(windows, scroll: bool = True) -> dict:
         if not lst.Exists(maxSearchSeconds=0):
             continue
         items = list_items(lst)
-        if items and not any("audio" in i.lower() or "video" in i.lower() for i in items):
+        if items and not any("audio" in i.lower() or "video" in i.lower() or not in_meeting(i) for i in items):
             continue  # some other list
         header = win.TextControl(searchDepth=20, RegexName=HEADER_RE)
         header_text = header.Name if header.Exists(maxSearchSeconds=0) else ""
         # Docked panel: count is in a "Participants (N)" text; popped out: in the window title.
         m = re.search(r"Participants\s*\((\d+)\)", header_text) or re.search(r"Participants\s*\((\d+)\)", win.Name or "")
-        expected = int(m.group(1)) if m else None
+        total = int(m.group(1)) if m else None
+        joined = meeting_rows(items)[1]
+        expected = total if joined is None else joined  # "Participants (N)" may count the waiting room too
         scrolled, attempts = False, 1
-        if scroll and expected and len(set(items)) < expected:
+        if scroll and expected and len(set(meeting_rows(items)[0])) < expected:
             best = None
             for attempts in range(1, MAX_ATTEMPTS + 1):
                 got, scrolled = wheel_collect(win, lst, items, expected)
@@ -73,7 +75,11 @@ def read_panel(windows, scroll: bool = True) -> dict:
                 if classify_panel(expected, len(_unique(best)), len(_unique(best))) != "partial":
                     break
             items = best
-        state = classify_panel(expected, len(_unique(items)), len(_unique(items)))
+        _, joined, collapsed = meeting_rows(items)
+        expected = total if joined is None else joined
+        state = classify_panel(expected, len(_unique(items)), len({_person(i) for i in items}))
+        if collapsed:
+            state = "panel_collapsed"
         return {"status": "panel_collapsed" if state == "panel_collapsed" else "ok", "partial": state == "partial",
                 "window": win.Name, "header": header_text, "expected": expected,
                 "scrolled": scrolled, "attempts": attempts, "items": items}
@@ -102,7 +108,13 @@ def _person(item: str) -> str:
 
 
 def _unique(items) -> set:
-    return {_person(i) for i in items}
+    """The people in the meeting among these rows."""
+    return {_person(i) for i in items if in_meeting(i)}
+
+
+def _row_key(item: str):
+    """For keeping each row once: someone waiting and someone in the meeting are never the same row."""
+    return in_meeting(item), _person(item)
 
 
 MAX_ATTEMPTS = 3  # first pass + 2 immediate retries
@@ -132,16 +144,27 @@ def wheel_collect(win, lst, first_page, expected):
     then return to the top. Same-page duplicates (two people, same name) are kept."""
     out, seen = [], set()
     step = max(1, len(first_page) // 2)
+
+    def to_top():
+        for _ in range(20):
+            post_wheel(win, lst, -(expected + 20))
+            time.sleep(0.6)
+            page = list_items(lst)
+            # still among waiting people, their heading out of sight: a long waiting room, go further
+            if all(in_meeting(i) for i in page) or any(i.startswith("Waiting room (") for i in page):
+                break
+
     try:
-        post_wheel(win, lst, -(expected + 20))  # to the top
-        time.sleep(0.6)
+        to_top()
         prev = None
         for _ in range(120):
             page = list_items(lst)
-            fresh = [i for i in page if _person(i) not in seen]
+            fresh = [i for i in page if _row_key(i) not in seen]
             out += fresh
-            seen |= {_person(i) for i in page}
-            if page == prev or len(seen) >= expected:
+            seen |= {_row_key(i) for i in page}
+            joined = meeting_rows(page)[1]
+            expected = expected if joined is None else joined
+            if page == prev or sum(1 for inside, _ in seen if inside) >= expected:
                 break
             # adapt the step: keep some overlap between pages so nobody is skipped
             if page and not fresh and prev is not None:
@@ -153,7 +176,7 @@ def wheel_collect(win, lst, first_page, expected):
             wait_rows_change(lst, page)
     finally:
         try:
-            post_wheel(win, lst, -(expected + 20))
+            to_top()
         except Exception:
             pass
     return out, True

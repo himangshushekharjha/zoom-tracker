@@ -243,9 +243,9 @@ def test_refuses_to_start_a_session_that_is_already_running(runner, tmp_path):
 
 def test_a_start_that_never_got_a_pid_does_not_block(runner, tmp_path):
     data = tmp_path / "data"
-    old = make(data, "Demo Seminar", runner_state=None, age=timedelta(seconds=31))
+    old = make(data, "Demo Seminar", runner_state=None, age=timedelta(seconds=91))
     assert run(runner, data, "--seminar", "Demo Seminar") == 0
-    assert only_session(data).id == old.id             # over 30 s: cut off, so it is continued
+    assert only_session(data).id == old.id             # over 90 s: cut off, so it is continued
 
 
 def test_locked_session_file_is_not_taken_as_idle(runner, tmp_path, capsys, monkeypatch):

@@ -28,7 +28,7 @@ MAX_TILE_SLOT = 10.0    # s: a tile read covers until the next read, at most thi
 BRIDGE_S = 180.0        # s: camera/presence ranges separated by less than this are joined
 
 
-from rawnames import ROLE_RE, STATUS_RE, parse_rooms, person  # noqa: E402,F401
+from rawnames import ROLE_RE, STATUS_RE, host_row, meeting_rows, parse_rooms, person  # noqa: E402,F401
 import roster as rostermod  # noqa: E402
 import session_store as store  # noqa: E402
 import xlsx  # noqa: E402
@@ -87,11 +87,14 @@ def infer_symbol_roles(people_symbols) -> dict:
     return roles
 
 
-def symbol_kind(*names, roles=None) -> str:
-    """Role from the Zoom-name symbol rule; the strongest across a person's names wins."""
+def symbol_kind(*names, roles=None, host=False) -> str:
+    """Role from the Zoom-name symbol rule; the strongest across a person's names wins. host=True: Zoom itself marks
+    them host or co-host."""
     roles = DEFAULT_ROLES if roles is None else roles
     # "Guest / Inviter" names are guests whatever symbol they copied
     kinds = ["participant" if rostermod.is_guest_name(n) else roles.get(lead_symbol(n), "participant") for n in names if n]
+    if host and not any(rostermod.is_guest_name(n) for n in names if n):
+        kinds.append("host")
     return max(kinds, key=KIND_RANK.__getitem__, default="participant")
 
 
@@ -157,6 +160,22 @@ def read_complete(r) -> bool:
         return True
     exp = r["expected"]
     return bool(exp) and len(r["items"]) >= exp - 3
+
+
+def meeting_only(r) -> dict:
+    """A panel read without the waiting room and section headings. "Joined (N)" is then the header count, so old
+    recordings are repaired by a rebuild; the file itself is not touched."""
+    items = r.get("items")
+    if not items:
+        return r
+    rows, joined, collapsed = meeting_rows(items)
+    if len(rows) == len(items):
+        return r
+    r = {**r, "items": rows}
+    if joined is not None:
+        r["expected"] = joined
+        r["partial"] = collapsed or len(rows) < joined - 3
+    return r
 
 
 def find_drops(series, frac=0.30, window_s=120.0):
@@ -622,7 +641,7 @@ def date_long(d) -> str:
     return f"{d:%A}, {d.day} {d:%B %Y}"
 
 
-def merge_people(order, gm, roster, roles=None) -> list:
+def merge_people(order, gm, roster, roles=None, hosts=frozenset()) -> list:
     """One record per person for the final report: Zoom names matched to the same roster person are merged
     (counted once). order = [(zoom name, stats)]; gm = group_model or None."""
     detail = gm["detail"] if gm else {}
@@ -674,7 +693,8 @@ def merge_people(order, gm, roster, roles=None) -> list:
         if p["roster"] and p["kind"] == "host" and symbol_kind(*p.pop("syms"), roles=roles) == "leader":
             p["kind"] = "leader"
         elif not p["roster"]:
-            p["kind"] = symbol_kind(*p.pop("syms"), roles=roles)
+            host = any(ident_key(z) in hosts for z in p["zoom"])
+            p["kind"] = symbol_kind(*p.pop("syms"), roles=roles, host=host)
             p["staff"] = p["kind"] != "participant"
             p["glabel"] = (KIND_LABEL[p["kind"]] if p["staff"] else "Not on roster" if roster else "")
         p.pop("syms", None)
@@ -1449,6 +1469,8 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     zoom_people and listed (class-list counts) for live.json."""
     everything = datetime(2000, 1, 1, tzinfo=timezone.utc)
     panel_all = load(raw_dir / "panel.jsonl", everything)
+    hosts = {ident_key(person(i)) for r in panel_all for i in r.get("items", []) if host_row(i)}
+    panel_all = [meeting_only(r) for r in panel_all]
     tiles_all = load(raw_dir / "tiles.jsonl", everything)
     rooms_all = load(raw_dir / "rooms.jsonl", everything)
     # "joined late" is measured from when recording began, if that was after `since`
@@ -1461,7 +1483,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         for t, rm in reversed(rooms_reads):
             if t <= ts:
                 return (ts - t).total_seconds() <= 600 and any(
-                    re.search(r"\(me\)", m["name"], re.I) for room in rm for m in room["members"])
+                    re.search(r"\((?:[^()]*,\s*)?me\)", m["name"], re.I) for room in rm for m in room["members"])
         return False
 
     panel = [r for r in panel_all if r["_ts"] >= since and r.get("status") == "ok"]
@@ -1829,7 +1851,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     order = sorted(stats.items(), key=lambda kv: (-kv[1]["speak"], -kv[1]["present"], kv[0].lower()))
     gm = group_model(roster, order, chats, chat_key) if roster else None
     porder = people_order(order, gm) if gm else order
-    kinds = {z: p["kind"] for p in merge_people(order, gm, roster, roles) for z in p["zoom"]}
+    kinds = {z: p["kind"] for p in merge_people(order, gm, roster, roles, hosts) for z in p["zoom"]}
     # ---- series for charts/sparklines ---------------------------------------------
     series = [(r["_ts"], len({ident_key(person(i)) for i in r["items"]}),
                len({ident_key(person(i)) for i in r["items"] if "video on" in i.lower()})) for r in full]
@@ -2001,7 +2023,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                       f"<div class=glist>{''.join(blocks)}</div>")
 
     fm = None
-    people = merge_people(order, gm, roster, roles)
+    people = merge_people(order, gm, roster, roles, hosts)
     places, place_meta = breakout_places(rooms_reads, people) if rooms_reads else ({}, {})
     if gm and places:  # breakout-room membership overrides the roster group for this session
         gm = apply_breakouts(gm, people, places, place_meta)
@@ -2117,7 +2139,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
                                               if joined and n in roster.people), "total": len(roster.people)}
         export["zoom_people"] = [{"name": z, "joined": s["present"] > 0 or s["speak"] > 0, "kind": kinds[z],
                                   # "kind" may come from the class list; this is what Zoom itself shows
-                                  "zoom_kind": symbol_kind(z, s["sym"], roles=roles),
+                                  "zoom_kind": symbol_kind(z, s["sym"], roles=roles, host=ident_key(z) in hosts),
                                   "last": s["last"].isoformat() if s["last"] else None} for z, s in order]
         export["people_header"] = ["name", "devices", "first_seen", "last_seen", "present_min", "camera_min",
                                    "camera_pct", "unmuted_min", "talk_min", "turns", "talk_share_pct", "raises",

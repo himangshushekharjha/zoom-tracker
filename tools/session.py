@@ -48,7 +48,7 @@ CHILD_FLAGS = NEW_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_RESTARTS = 3
 RESUME_WITHIN = timedelta(hours=12)
 DEFAULT_LENGTH = timedelta(hours=12)
-STARTING_FOR = timedelta(seconds=30)  # a session this new with no runner_pid yet is starting, not cut off
+STARTING_FOR = timedelta(seconds=90)  # a session this new with no runner_pid yet is starting, not cut off
 ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
 
 

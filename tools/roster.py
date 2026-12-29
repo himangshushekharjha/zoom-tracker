@@ -17,7 +17,7 @@ from class_list import _decode  # UTF-8, or what Excel saves as "CSV": one rule 
 
 MIN_SCORE = 0.85
 STAFF_LABEL = "Hosts & staff"
-_TAG_RE = re.compile(r"\((?:host|co-host|me|guest)\)", re.I)
+_TAG_RE = re.compile(r"\((?:host|co-host|me|guest)(?:,\s*(?:host|co-host|me|guest))*\)", re.I)
 _PRONOUN = r"(?:she|her|hers|he|him|his|they|them|their|theirs|ze|zir|xe|xem)"
 _PAIR = rf"{_PRONOUN}(?:\s*/\s*{_PRONOUN}){{1,2}}"  # "she/her", "they/them/theirs"
 # pronouns in brackets, or bare after a name and before the end, a bracket or a slash
