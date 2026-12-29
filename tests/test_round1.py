@@ -317,8 +317,8 @@ def test_short_reads_do_not_cost_minutes(tmp_path):
 
 
 def gone_eleven(first, last):
-    """Rows 29-39 have left and Zoom says 30; each read misses 4 more, a different 4 every time."""
-    return [(m, [i for i in range(29) if not (m * 4) % 29 <= i < (m * 4) % 29 + 4], 30)
+    """Rows 29-39 have left and Zoom says 29; each read misses 5 more, a different 5 every time."""
+    return [(m, [i for i in range(29) if (i - m * 5) % 29 >= 5], 29)
             for m in range(first, last + 1)]
 
 
@@ -338,7 +338,7 @@ def test_the_header_has_dropped_so_they_left(tmp_path):
     assert minutes(export, LAST) == 21 and minutes(export, FORTY[0]) >= 40
     live = {}
     now_page = ld.build(raw, T0, export=live, seminar="Demo", tz=IST)
-    assert live["here_now"] == 30
+    assert live["here_now"] == 29
     assert f"100% \u2014 Left between 19:20 and 19:21 {LAST} " in shown(now_page).split(f"{LAST} 19:00", 1)[1]
 
 
@@ -445,3 +445,21 @@ def test_a_hand_is_not_kept_up_for_somebody_who_is_not_read(tmp_path):
     live = {}
     page = shown(ld.build(raw, T0, export=live, seminar="Demo", tz=IST))
     assert "0 Hands up" in page and "Hand up 40 m" not in page
+
+
+def rotating(people, first, last, header):
+    """Short reads of `people` (row numbers): each misses 4 of them, a different 4 every time."""
+    return [(m, [r for i, r in enumerate(people) if not (m * 4) % len(people) <= i < (m * 4) % len(people) + 4], header)
+            for m in range(first, last + 1)]
+
+
+def test_an_unchanged_header_marks_nobody_even_with_rows_never_read(tmp_path):
+    reads = [(m, FULL) for m in range(11)] + rotating(range(38), 11, 30, 40)  # rows 38 and 39 never read
+    page, export = report(forty(tmp_path, reads))
+    assert export["events"] == [] and not re.search(r"left between|Left \d\d:\d\d", shown(page))
+
+
+def test_one_leaver_is_marked_when_the_header_dropped_by_one(tmp_path):
+    reads = [(m, FULL) for m in range(11)] + rotating(range(39), 11, 30, 39)
+    _, export = report(forty(tmp_path, reads))
+    assert [(e[1], e[2]) for e in export["events"]] == [(LAST, "left between 19:10 and 19:11")]

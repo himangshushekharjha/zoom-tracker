@@ -163,8 +163,8 @@ SHORT_MISSES = 3  # short reads in a row without someone before Zoom's count is 
 def settle_short(reads, gaps=()):
     """What a read a few rows short says about who was there. Somebody listed is there. Somebody not listed keeps
     the state they had until a full read settles that they are gone, or they have been missing from SHORT_MISSES
-    short reads in a row and Zoom's own header count agrees: no more than 3 rows of those unseen are unaccounted
-    for by the drop from the people present to the header count.
+    short reads in a row and Zoom's own header count agrees: the rows unseen in all of them are no more than the
+    people present have over the header count. When it can't tell, they are kept until a full read.
     reads = [panel record with _ts, items, expected]. Returns (the records with the rows of those still there
     added back, the _ts of the short ones, came {(person, first _ts listed): since}, left {(person, last _ts
     listed): by}). came and left hold only arrivals and departures whose time isn't known to the reading."""
@@ -221,7 +221,7 @@ def settle_short(reads, gaps=()):
         since = k - SHORT_MISSES + 1
         header = max(reads[i]["expected"] for i in range(since, k + 1))
         count = {key: len(rows[i][key]) for key, i in present.items()}
-        if sum(count[key] for key in unseen) <= sum(count.values()) - header + 3:
+        if sum(count[key] for key in unseen) <= sum(count.values()) - header:
             for key in unseen:
                 settle(key, since)
     for key in list(missed):
