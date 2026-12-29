@@ -30,7 +30,8 @@ HAND_GAP_S = 10.0       # s: a raised hand missing from one read for this long i
 ANSWER_S = 120.0        # s: a hand is answered if its owner speaks by then; unanswered once up this long
 
 
-from rawnames import ROLE_RE, STATUS_RE, host_row, meeting_rows, parse_rooms, person  # noqa: E402,F401
+from rawnames import (ROLE_RE, STATUS_RE, host_row, meeting_only, meeting_rows, not_recorded, parse_rooms,  # noqa: E402,F401
+                      person, read_complete)
 import attendance  # noqa: E402
 import roster as rostermod  # noqa: E402
 import session_store as store  # noqa: E402
@@ -153,33 +154,6 @@ def record_rooms(rec) -> list:
     if rec.get("status", "ok") != "ok":
         return []
     return parse_rooms(rec.get("nodes")) or rec.get("rooms") or []  # re-parse: the parser may have improved
-
-
-def read_complete(r) -> bool:
-    """A panel read counts as a complete list only with a parsed header count and (nearly) all rows read.
-    Records without an `expected` key at all (older recordings) are taken as complete."""
-    if r.get("partial"):
-        return False
-    if "expected" not in r:
-        return True
-    exp = r["expected"]
-    return bool(exp) and len(r["items"]) >= exp - 3
-
-
-def meeting_only(r) -> dict:
-    """A panel read without the waiting room and section headings. "Joined (N)" is then the header count, so old
-    recordings are repaired by a rebuild; the file itself is not touched."""
-    items = r.get("items")
-    if not items:
-        return r
-    rows, joined, collapsed = meeting_rows(items)
-    if len(rows) == len(items):
-        return r
-    r = {**r, "items": rows}
-    if joined is not None:
-        r["expected"] = joined
-        r["partial"] = collapsed or len(rows) < joined - 3
-    return r
 
 
 def find_drops(series, frac=0.30, window_s=120.0):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 
 # Zoom's own markers after a name, one bracket each or combined: "(Host)", "(Co-host, me)"
 _TAG = r"\((?:host|co-host|me|guest)(?:,\s*(?:host|co-host|me|guest))*\)"
@@ -45,6 +46,76 @@ def meeting_rows(items):
         if m and m.group(1) == "Joined":
             joined, collapsed = int(m.group(2)), m.group(3) == "Collapsed"
     return [i for i in items if in_meeting(i)], joined, collapsed
+
+
+def read_complete(r) -> bool:
+    """A panel read counts as a complete list only with a parsed header count and (nearly) all rows read.
+    Records without an `expected` key at all (older recordings) are taken as complete."""
+    if r.get("partial"):
+        return False
+    if "expected" not in r:
+        return True
+    exp = r["expected"]
+    return bool(exp) and len(r.get("items") or []) >= exp - 3
+
+
+def meeting_only(r) -> dict:
+    """A panel read without the waiting room and section headings. "Joined (N)" is then the header count, so old
+    recordings are repaired by a rebuild; the file itself is not touched."""
+    items = r.get("items")
+    if not items:
+        return r
+    rows, joined, collapsed = meeting_rows(items)
+    if len(rows) == len(items):
+        return r
+    r = {**r, "items": rows}
+    if joined is not None:
+        r["expected"] = joined
+        r["partial"] = collapsed or len(rows) < joined - 3
+    return r
+
+
+def good_read(r) -> bool:
+    """The whole Participants list was read: what presence is counted from."""
+    return r.get("status") == "ok" and read_complete(meeting_only(r))
+
+
+def read_times(r) -> tuple[datetime, datetime]:
+    """(start, end) of a read. It is stamped with its start; on a slow PC it takes a minute or more."""
+    start = datetime.fromisoformat(r["ts"])
+    took = r.get("read_s")
+    return start, start + timedelta(seconds=took if isinstance(took, (int, float)) and took > 0 else 0)
+
+
+GAP_OVER = 180.0  # s between good reads before the time in between counts as not recorded
+
+
+def not_recorded(records, start, end, slept, tz) -> tuple[list, list]:
+    """([(from, to)], sentences) for one recording. records = panel.jsonl lines; start and end = when the
+    recording was started and stopped, None if unknown; slept = [[from, to]] the runner saw the PC asleep."""
+    reads = sorted(read_times(r) for r in records if good_read(r))
+    gaps, done = [], start
+    for begin, finish in reads:
+        if done is not None and (begin - done).total_seconds() > GAP_OVER:
+            gaps.append((done, begin))
+        done = finish if done is None else max(done, finish)
+    tail = end is not None and done is not None and (end - done).total_seconds() > GAP_OVER
+    if tail and not reads:
+        gaps, tail = [(done, end)], False
+
+    def hhmm(t):
+        return f"{t.astimezone(tz):%H:%M}"
+
+    def asleep(a, b):
+        return any(datetime.fromisoformat(x) < b and datetime.fromisoformat(y) > a for x, y in slept or ())
+
+    said = []
+    if gaps:
+        said.append("Not recorded: " + ", ".join(
+            f"{hhmm(a)}-{hhmm(b)}" + (" (the PC was asleep)" if asleep(a, b) else "") for a, b in gaps) + ".")
+    if tail:
+        said.append(f"Last reading {hhmm(done)}.")
+    return gaps, said
 
 
 def host_row(text: str) -> bool:
