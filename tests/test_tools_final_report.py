@@ -624,3 +624,28 @@ def test_listed_is_null_without_a_class_list(raw):
     export = {}
     ld.build(raw, SINCE, final=True, export=export, seminar="Demo")
     assert export["listed"] is None
+
+
+# ---- Zoom's host mark and an inferred communicator ----------------------------------------------------
+def test_a_co_host_who_leads_a_group_by_symbol_stays_its_communicator(tmp_path):
+    """Zoom's mark says nothing about the group role the dashboard had already worked out."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    rows = ["# Cora Demo (Co-host)", "Ann Demo", "Bob Demo", "Hari Host (Co-host)"]
+    items = [f"{n}, Video on, Audio muted" for n in rows]
+    jl(raw / "panel.jsonl", [{"ts": ts(i * 30), "status": "ok", "items": items, "expected": len(items)}
+                             for i in range(6)])
+    members = [{"name": n, "joined": True} for n in ("# Cora Demo", "Ann Demo", "Bob Demo")]
+    jl(raw / "rooms.jsonl", [{"ts": ts(60 + i * 30), "status": "ok",
+                              "rooms": [{"room": "Group 1", "count": 3, "members": members}]} for i in range(3)])
+    path = tmp_path / "r.csv"
+    path.write_text("group,communicator,name,role,aliases,listed\n1,,Ann Demo,member,,yes\n1,,Bob Demo,member,,yes\n",
+                    encoding="utf-8")
+    export = {}
+    ld.build(raw, SINCE, final=True, export=export, roster=ld.rostermod.load_roster(path), seminar="Demo")
+    head = export["people_header"]
+    people = {r[0].lstrip("# ").split(" (")[0]: r for r in export["people"]}
+    assert people["Ann Demo"][head.index("communicator")] == "Cora Demo"
+    kinds = {p["name"].lstrip("# "): p["zoom_kind"] for p in export["zoom_people"]}
+    assert kinds == {"Cora Demo": "assistant", "Ann Demo": "participant", "Bob Demo": "participant",
+                     "Hari Host": "host"}

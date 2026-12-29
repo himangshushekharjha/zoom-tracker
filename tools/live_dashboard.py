@@ -89,11 +89,12 @@ def infer_symbol_roles(people_symbols) -> dict:
 
 def symbol_kind(*names, roles=None, host=False) -> str:
     """Role from the Zoom-name symbol rule; the strongest across a person's names wins. host=True: Zoom itself marks
-    them host or co-host."""
+    them host or co-host, which counts only when the symbols say nothing about them (a co-host may be a group's
+    communicator)."""
     roles = DEFAULT_ROLES if roles is None else roles
     # "Guest / Inviter" names are guests whatever symbol they copied
     kinds = ["participant" if rostermod.is_guest_name(n) else roles.get(lead_symbol(n), "participant") for n in names if n]
-    if host and not any(rostermod.is_guest_name(n) for n in names if n):
+    if host and set(kinds) <= {"participant"} and not any(rostermod.is_guest_name(n) for n in names if n):
         kinds.append("host")
     return max(kinds, key=KIND_RANK.__getitem__, default="participant")
 
