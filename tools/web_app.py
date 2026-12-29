@@ -313,6 +313,7 @@ def get_attendance(app, query, body):
     shown = asdict(found)
     del shown["who"]  # the report's own business
     answer = {"available": True, **shown, "warning": warning, "outdated": live.get("built") != attendance.counted(found),
+              "check": attendance.to_check(len(attendance.notes(found))),
             "roster": sorted(roster.people, key=str.casefold) if roster else [],
             "choices": attendance.applied(choices, zoom, roster),
             "text": attendance.whatsapp_text(found, s.seminar or "Seminar", f"{local.day} {local:%b %Y}")}

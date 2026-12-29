@@ -83,7 +83,7 @@ def test_every_route_used_exists():
             ("POST", "/api/class-list/preview"), ("POST", "/api/class-list"), ("POST", "/api/start"),
             ("POST", "/api/stop"), ("POST", "/api/session/rebuild"), ("POST", "/api/session/delete"),
             ("GET", "/api/session/attendance"), ("POST", "/api/choice")} <= used
-    for kind in ("html", "xlsx", "live"):
+    for kind in ("html", "xlsx", "live", "email"):
         assert web_app._REPORT_RE.fullmatch(f"/report/2026-01-07-1500-demo-seminar/{kind}")
         assert f"reportUrl(id, '{kind}')" in script or f", '{kind}')" in script
     assert "'/report/' + encodeURIComponent(id) + '/' + kind" in script

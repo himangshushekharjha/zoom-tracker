@@ -42,6 +42,8 @@ session.py -> record_raw.py     -> panel.jsonl, tiles.jsonl, rooms.jsonl
 ```
 
 - `roster.py` matches Zoom names to the class list (exact, alias, then fuzzy).
+- `attendance.summarise` alone counts. The page, report, Excel, CSV and `live.json` all take its answer; don't count
+  anywhere else.
 - `rawnames.py` parses Zoom's row text. It is stdlib-only so that the dashboard and tests don't need Zoom.
 - `src/zt/` is the older scheduled mode. The live tools use only its config and email modules.
 

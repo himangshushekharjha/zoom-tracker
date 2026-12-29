@@ -39,7 +39,7 @@ class Attendance:
     guests: list[str]
     team: list[str]        # hosts and helpers known only by their Zoom symbol
     unknown: list[dict]    # {"name", "suggest": [str], "maybe_guest": bool, "note": str}
-    helpers: list[dict] = field(default_factory=list)  # of team, those a choice may move: {"name", "shown", "note"}
+    helpers: list[dict] = field(default_factory=list)  # of team, those a choice may move: as unknown, plus "shown"
     who: dict = field(default_factory=dict)  # Zoom name -> (bucket, identity, name shown), for the report's rows
 
 
@@ -200,7 +200,7 @@ def summarise(zoom_people: list[dict], roster: rostermod.Roster | None, choices:
         guests=_by_name(shown.values()),
         team=_by_name(team),
         unknown=open_names,
-        helpers=[{"name": helpers[n], "shown": n, "note": ask(helpers[n])[1]} for n in _by_name(helpers)],
+        helpers=[dict(zip(("suggest", "note"), ask(helpers[n])), name=helpers[n], shown=n) for n in _by_name(helpers)],
         who={z: (bucket, ident, labels.get(bucket, {}).get(ident, z if bucket == "unsorted" else ident))
              for z, (bucket, ident) in who.items()})
 

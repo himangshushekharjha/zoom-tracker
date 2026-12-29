@@ -298,8 +298,6 @@ function renderRecording(a) {
   note($('rec-alert'), a.alert && a.alert.replace(/^Not recording: (.)/, (_, first) => first.toUpperCase()));
   note($('rec-tip'), a.tip && 'Tip: ' + a.tip);
   text($('rec-here'), count(a.here_now));
-  text($('rec-joined'), count(a.joined));
-  text($('rec-missing'), count(a.not_joined));
   text($('rec-last'), clockTime(a.last_good));
   $('rec-nolist').hidden = !(a.joined !== null && a.not_joined === null);
   const found = (ui.sessions || []).find((s) => s.id === a.id);
@@ -316,6 +314,12 @@ function renderRecording(a) {
   const panel = panelFor(a.id);
   if ($('rec-attendance').firstChild !== panel.node) $('rec-attendance').replaceChildren(panel.node);
   renderAttendance(panel, a.seminar, true);
+  // once the attendance is read, the numbers above are the ones in it
+  const data = panel.data && panel.data.available ? panel.data : null;
+  const listed = data && data.roster.length;
+  text($('rec-joined'), count(data ? data.attended.length : a.joined));
+  text($('rec-missing'), count(data ? (listed ? data.not_joined.length : null) : a.not_joined));
+  note($('rec-check'), data && data.check);
 }
 
 // ---- past sessions ---------------------------------------------------------------------------------
@@ -414,6 +418,11 @@ function pastRow(s) {
         const excel = link('Excel', 'second', 'excel', reportUrl(s.id, 'xlsx'));
         excel.download = '';
         actions.append(excel);
+      }
+      if (s.files.email) {
+        const email = link('Copy to email', 'second', 'email', reportUrl(s.id, 'email'));
+        email.download = '';
+        actions.append(email);
       }
     } else if (s.seminar) {
       actions.append(finishButton(s, 'second'));
@@ -514,7 +523,7 @@ const panels = {};
 function panelFor(id) {
   if (panels[id]) return panels[id];
   const p = {id, seminar: '', data: null, asked: 0, fetchedFor: null, loadError: '', error: '',
-    queue: Promise.resolve(), pending: new Set(), loading: false, chose: false, copied: '', manual: false};
+    queue: Promise.resolve(), pending: new Set(), loading: false, copied: '', manual: false};
   p.node = make('div', 'attendance');
   p.node.tabIndex = -1;
   p.node.setAttribute('role', 'group');
@@ -536,7 +545,7 @@ function panelFor(id) {
   p.problem = add(make('p', 'error'));
   p.problem.setAttribute('role', 'status');
   p.sort = add(make('div', 'box'));
-  add(make('h3', '', 'Unsorted names'), p.sort);
+  p.sortHead = add(make('h3'), p.sort);
   p.allGuests = add(button('All are guests', 'second', 'all-guests', () => choose(p,
     p.data.unknown.filter((u) => u.maybe_guest).map((u) => ({name: u.name, action: 'guest'})))), p.sort);
   p.unknown = add(make('ul', 'people'), p.sort);
@@ -553,7 +562,7 @@ function panelFor(id) {
 // Read again when next shown; what was chosen before this is in the report.
 function forgetAttendance(id) {
   const p = panels[id];
-  if (p) Object.assign(p, {chose: false, fetchedFor: null, copied: '', manual: false, error: ''});
+  if (p) Object.assign(p, {fetchedFor: null, copied: '', manual: false, error: ''});
 }
 
 async function loadAttendance(p) {
@@ -596,10 +605,7 @@ function choose(p, choices) {
 
 async function sendChoices(p, choices) {
   try {
-    for (const choice of choices) {
-      await post('/api/choice', {seminar: p.seminar, ...choice});
-      p.chose = true;
-    }
+    for (const choice of choices) await post('/api/choice', {seminar: p.seminar, ...choice});
   } catch (e) {
     p.error = e.message;
   }
@@ -658,7 +664,8 @@ const pickButton = (label, spoken, select, run) =>
 
 function unknownItem(p, u) {
   const item = make('li');
-  item.append(make('span', 'who', u.name));
+  // a name like someone on the class list is told in the server's words
+  item.append(u.note ? make('span', 'note', u.note) : make('span', 'who', u.shown || u.name));
   const actions = make('div', 'row');
   if (p.data.roster.length) {
     const likely = new Set(u.suggest);
@@ -669,6 +676,10 @@ function unknownItem(p, u) {
   }
   actions.append(small('Guest', u.name, 'guest', () => choose(p, [{name: u.name, action: 'guest'}])),
     small("Don't count", u.name, 'skip', () => choose(p, [{name: u.name, action: 'skip'}])));
+  if (u.shown && p.seminar) {  // a helper known only by a symbol
+    actions.append(small('Count as participant', u.name, 'count',
+      () => choose(p, [{name: u.name, action: 'count'}])));
+  }
   item.append(actions);
   return item;
 }
@@ -695,6 +706,8 @@ function guestItem(p, name) {
 }
 
 const plainItem = (p, name) => make('li', '', name);
+// a host Zoom marks, or a line of text, stays as it is; a helper known by a symbol can be moved
+const teamItem = (p, t) => (t.helper ? unknownItem(p, t.helper) : plainItem(p, t.name));
 
 function choiceItem(p, choice) {
   const item = make('li');
@@ -740,15 +753,20 @@ function renderAttendance(p, seminar, recording) {
   }
   note(p.message, message);
   note(p.summary, found && `Attended: ${data.attended.length} · Guests: ${data.guests.length}`);
-  const unsorted = found ? data.unknown.length : 0;
-  note(p.unsorted, unsorted && (unsorted === 1 ? "1 name is still unsorted. It isn't in the text."
-    : `${unsorted} names are still unsorted. They aren't in the text.`));
+  // names with a note first, then the rest; a helper with a note is here and not under Hosts and helpers
+  const helpers = found ? data.helpers : [];
+  const noted = found ? [...data.unknown, ...helpers].filter((u) => u.note) : [];
+  const open = found ? [...noted, ...data.unknown.filter((u) => !u.note)] : [];
+  const unsorted = open.length;
+  note(p.unsorted, unsorted && (unsorted === 1 ? "1 name is still open. It isn't in the text."
+    : `${unsorted} names are still open. They aren't in the text.`));
+  text(p.sortHead, !noted.length ? 'Unsorted names' : noted.length === unsorted ? 'Notes' : 'Notes and unsorted names');
   note(p.warning, found && data.warning);
   p.copy.hidden = !found;
-  const offer = !recording && !!data && (!data.available || p.chose);
+  const offer = !recording && !!data && (!data.available || data.outdated);
   p.rebuild.hidden = !offer;
   text(p.rebuild, ui.busy[p.id] ? 'Starting…' : 'Rebuild');
-  note(p.rebuildHint, offer && found && "Rebuild to put class-list matches into the report. Guest and Don't count choices show only here.");
+  note(p.rebuildHint, offer && found && "The report's numbers differ from these. Rebuild it to make them the same.");
   if (found && p.copiedText !== data.text) {  // what was copied is out of date
     if (p.copiedText !== undefined && document.activeElement !== p.area) { p.copied = ''; p.manual = false; }
     p.copiedText = data.text;
@@ -761,19 +779,25 @@ function renderAttendance(p, seminar, recording) {
   p.allGuests.hidden = !(found && data.unknown.some((u) => u.maybe_guest));
   for (const {fold} of Object.values(p.folds)) fold.hidden = !found;
   if (found) {
-    listItems(p, p.unknown, data.unknown, (u) => u.name, (u) => [u, data.roster], unknownItem);
+    listItems(p, p.unknown, open, (u) => u.name, (u) => [u, data.roster], unknownItem);
+    const byShown = new Map(helpers.map((h) => [h.shown, h]));
+    const team = data.team.filter((n) => !(byShown.get(n) || {}).note)
+      .map((n) => ({name: n, helper: byShown.get(n)}));
+    const inNotes = data.team.length - team.length;
+    if (inNotes) team.push({name: inNotes === 1 ? '1 more is in Notes.' : `${inNotes} more are in Notes.`});
     const lists = {
       attended: [attendedItem, (n) => n, (n) => n],
       guests: [guestItem, (n) => n, (n) => [n, data.guests]],
       not_joined: [plainItem, (n) => n, (n) => n],
-      team: [plainItem, (n) => n, (n) => n],
+      team: [teamItem, (t) => t.name, (t) => [t, data.roster]],
       choices: [choiceItem, (c) => c.name + '\n' + c.label, (c) => c],
     };
     for (const [name, [build, key, signed]] of Object.entries(lists)) {
       const part = p.folds[name];
       // two guests or two helpers can be shown the same way
-      const items = name === 'choices' ? data[name] : Array.from(new Set(data[name]));
-      text(part.head, `${part.label} (${data[name].length})`);
+      const items = name === 'choices' ? data[name] : name === 'team' ? team : Array.from(new Set(data[name]));
+      const check = name === 'not_joined' && data.check ? ` – ${data.check}` : '';
+      text(part.head, `${part.label} (${data[name].length})${check}`);
       part.fold.hidden = !data[name].length;
       listItems(p, part.list, items, key, signed, build);
     }

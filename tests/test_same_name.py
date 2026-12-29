@@ -108,7 +108,7 @@ def test_a_symbol_helper_can_be_counted_and_undone(tmp_path):
     zoom = people("# Asha Demo", zoom_kind="assistant", marked=False) + people("Hari Host", zoom_kind="host", marked=True)
     a = now(tmp_path, zoom)
     assert a.team == ["Asha Demo", "Hari Host"]
-    assert a.helpers == [{"name": "# Asha Demo", "shown": "Asha Demo", "note": ""}]
+    assert a.helpers == [{"name": "# Asha Demo", "shown": "Asha Demo", "suggest": [], "note": ""}]
     choose(tmp_path, SEMINAR, "# Asha Demo", "count")
     a = now(tmp_path, zoom)
     assert a.attended == ["Asha Demo"] and a.team == ["Hari Host"] and a.not_joined == ["Ravi Kumar"]

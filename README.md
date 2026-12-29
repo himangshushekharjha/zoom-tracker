@@ -42,7 +42,8 @@ To stop early, press Ctrl+C in that window or run `powershell -File tools\stop_s
 Stop before you end the Zoom meeting, so the last chat messages are saved.
 
 People still in Zoom's waiting room don't count as present or joined; they count from when they are let in.
-Whoever Zoom marks as host or co-host counts as a host, unless the class list gives them another role.
+Whoever Zoom marks as host or co-host counts as a host, unless the class list gives them another role or their
+Zoom-name symbol already shows one (a co-host who is a group's communicator stays its communicator).
 
 ## Before you start: Zoom checklist
 
@@ -82,6 +83,23 @@ Small spelling differences match automatically. If someone still shows as "Not o
 name to `aliases`. Never add phone numbers. A `Guest / Inviter` name (not pronouns or `w/`) matches only when the part before the slash is
 a listed name or alias. The live dashboard re-reads the class list on every refresh.
 
+## Attendance numbers
+
+The web page, the WhatsApp text, the live dashboard, the report, Excel and `people.csv` give the same numbers:
+
+| Number | Who |
+| --- | --- |
+| Attended | People on the class list who joined, and anyone you marked **Count as participant** |
+| Not joined | People on the class list who didn't, except those marked **Don't count** |
+| Guests | Names you accepted as **Guest** (renames counted once) |
+| Hosts and helpers | Not on the class list, known by a symbol or by Zoom's host mark |
+| Not sorted | Names nobody has decided about yet (report and dashboard) |
+| In Zoom | Everyone who was in the meeting (report) |
+
+A person with several names or devices has the minutes of all of them joined: one after the other adds up, two at
+once count once. A helper known only by a symbol can be moved with the same buttons as an unsorted name. After you
+change a choice, the page offers **Rebuild** until the report matches.
+
 ## What you get
 
 | Output | Where |
@@ -89,8 +107,8 @@ a listed name or alias. The live dashboard re-reads the class list on every refr
 | Live dashboard (refreshes every 60 s) | `data/raw/<session>/dashboard.html`; also `http://127.0.0.1:8765` when sharing is on |
 | Final report | `data/reports/<session>/report-<date>-<HHMM>.html` (`...-final.html` if rebuilt on a later day) |
 | Excel workbook | same name, `.xlsx` |
-| Copy for email | same name, ending `-email.html` |
-| CSVs | `people.csv`, `chat.csv`, `events.csv` in the same folder |
+| Copy for email | same name, ending `-email.html` (**Copy to email** on the web page downloads it) |
+| CSVs | `people.csv` (one row per person, with what they are counted as), `chat.csv`, `events.csv` in the same folder |
 | Live numbers and everyone seen | `live.json` in `data/raw/<session>/` (each refresh) and beside the final report |
 | Choices made on the web page about unknown names | `data/rosters/<seminar>.choices.json` (a name matched to a person is also added to that class list as an alias) |
 | Raw recordings and logs | `data/raw/<session>/*.jsonl`, `data/raw/<session>/logs/` |
@@ -155,6 +173,7 @@ With `auto = true` the report is emailed when a session ends. `--email` forces i
 - Zoom's window layout can change with an update and break the reading. `tools/probe_zoom.py` shows what Zoom exposes.
 - If a breakout room's title is missed in one reading, its people briefly show under the room above.
 - A guest whose name is the same as a class-list name is matched to that person. Check guest counts by eye.
+- Suggestions in Notes are only a help: two people can have similar names.
 - The live dashboard loads its code once. Restart the session to see code changes there.
 
 ## Troubleshooting
@@ -165,7 +184,7 @@ With `auto = true` the report is emailed when a session ends. `--email` forces i
 | No breakout data | Open the Breakout Rooms window and expand every room |
 | No chat | Open the Chat panel. It is read at the start, every 20 minutes and at the end |
 | Share link doesn't open | Wait, or use `http://127.0.0.1:8765` on the same PC |
-| Someone shows as "Not on roster" | Add their Zoom name to `aliases`, then rebuild the report |
+| Someone shows as "Not on roster" or in Notes | Press **Same person** on the web page (or add their Zoom name to `aliases`), then rebuild the report |
 
 ## Scheduled weekly mode (older)
 

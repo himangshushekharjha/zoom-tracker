@@ -78,5 +78,6 @@ summary{min-height:44px;padding:10px 0;font-weight:600;cursor:pointer}
 .people{list-style:none;margin:0;padding:0}
 .people>li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--border)}
 .who{font-weight:600;min-width:0}
+.note{flex-basis:100%;min-width:0}
 .copytext{margin:0;padding:10px 12px;max-height:220px;overflow:auto;white-space:pre-wrap;border:1px solid var(--field);border-radius:8px;font:inherit;user-select:all}
 .people .row{gap:8px;min-width:0}
