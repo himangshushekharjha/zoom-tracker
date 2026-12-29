@@ -655,3 +655,45 @@ def test_a_failed_carry_on_leaves_the_recording_as_it_was(tools, data, recorders
 def test_a_slow_pc_gets_a_minute_to_start_and_counts_as_starting_all_along():
     assert recording.START_TIMEOUT == 60
     assert session.STARTING_FOR > timedelta(seconds=recording.START_TIMEOUT)
+
+
+# ---- Start again within an hour of the end ------------------------------------------------------------
+
+def ended_session(data, ago):
+    s = make_session(data, state="done")
+    s.ended = (datetime.now(timezone.utc) - ago).isoformat(timespec="seconds")
+    s.gave_up = {"record_chat": s.ended}
+    store.save(data, s)
+    jl(store.raw_dir(data, s.id) / "panel.jsonl", [read_at(600, now=datetime.now(timezone.utc))])
+    return s
+
+
+def test_start_carries_on_a_session_that_has_just_ended(data, recorders):
+    old = ended_session(data, timedelta(minutes=10))
+    rec = recorders()
+    s = rec.start("Demo Seminar", None)
+    assert (s.id, s.started, s.ended, s.gave_up) == (old.id, old.started, None, None)
+    wait_until(lambda: len(readings(data, s.id)) == 2)
+    rec.stop(s.id)
+    wait_until(lambda: state(data, s.id) == "done")
+    assert len(finals(data)) == 1 and len(store.list_sessions(data)) == 1
+
+
+def test_a_session_whose_report_is_being_built_is_marked_and_not_carried_on(data, recorders):
+    """The mark is in session.json, so the command line sees it too."""
+    old = ended_session(data, timedelta(minutes=10))
+    (data / "hold").touch()
+    rec = recorders()
+    rec.finish(old.id)
+    assert state(data, old.id) == "finishing"
+    assert session.resumable(store.list_sessions(data), "Demo Seminar", datetime.now(timezone.utc)) is None
+    assert rec.start("Demo Seminar", None).id != old.id
+
+
+def test_a_session_deleted_meanwhile_gives_a_new_one(data, recorders, monkeypatch):
+    old = ended_session(data, timedelta(minutes=10))
+    listed = session.readable_sessions(data)
+    store.delete(data, old.id)
+    monkeypatch.setattr(recording.session, "readable_sessions", lambda root: listed)
+    s = recorders().start("Demo Seminar", None)
+    assert store.load(data, s.id).state == "recording" and s.started != old.started

@@ -6,7 +6,7 @@ Stop early:         powershell -File tools\stop_session.ps1   (or Ctrl+C in this
 
 Each run records into its own folder, <data>/raw/<date>-<HHMM>-<seminar>, described by its session.json.
 --session-id records into an existing one. Without it, a run of the same seminar that was cut off less than
-12 hours after it started is continued. Exit code 3: a runner is already alive; 2: no such session.
+12 hours after it started, or that ended less than an hour ago, is continued. Exit code 3: a runner is already alive; 2: no such session.
 --since defaults to the session's start; --until to 12 hours after this run starts. The PC is kept awake while this runs.
 If this process is closed or killed, Windows ends everything it started (recorders, share link).
 
@@ -47,6 +47,8 @@ NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 CHILD_FLAGS = NEW_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_RESTARTS = 3
 RESUME_WITHIN = timedelta(hours=12)
+CARRY_ON_WITHIN = timedelta(minutes=60)  # after a normal end
+SLEPT_AFTER = 90.0  # s between two looks of the runner's one-second loop: the PC was asleep
 DEFAULT_LENGTH = timedelta(hours=12)
 STARTING_FOR = timedelta(seconds=90)  # a session this new with no runner_pid yet is starting, not cut off
 ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
@@ -225,14 +227,28 @@ def busy(sessions, session_id, now: datetime):
 
 
 def resumable(sessions, seminar: str, now: datetime):
-    """The session to continue: this seminar's newest, if it was cut off less than 12 hours after it started.
-    `sessions` is newest first."""
+    """The session to continue: this seminar's newest, if it was cut off less than 12 hours after it started, or
+    ended (by Stop or its stop time) less than an hour ago. `sessions` is newest first. One whose report is being
+    built says "finishing" and is left alone; a start that failed never had a runner."""
     slug = store.seminar_slug(seminar)
     newest = next((s for s in sessions if not s.legacy and store.seminar_slug(s.seminar) == slug), None)
-    if (newest and newest.state == "recording" and not store.runner_alive(newest)
-            and now - datetime.fromisoformat(newest.started) < RESUME_WITHIN):
-        return newest
+    if not newest or store.runner_alive(newest):
+        return None
+    if newest.state == "recording":
+        return newest if now - datetime.fromisoformat(newest.started) < RESUME_WITHIN else None
+    if newest.state in ("done", "failed") and newest.runner_pid and newest.ended:
+        return newest if now - datetime.fromisoformat(newest.ended) < CARRY_ON_WITHIN else None
     return None
+
+
+def note_sleep(s, before: tuple, after: tuple) -> bool:
+    """before and after = (time.time(), time.monotonic()) of two ticks. Both must have jumped: the clock alone
+    also jumps when it is corrected. True when a sleep was written into the session."""
+    if min(after[0] - before[0], after[1] - before[1]) <= SLEPT_AFTER:
+        return False
+    s.slept = (s.slept or []) + [[datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds")
+                                  for t in (before[0], after[0])]]
+    return True
 
 
 class _BasicLimits(ctypes.Structure):
@@ -432,8 +448,11 @@ def _run(argv=None) -> int:
             print(f"session {args.session_id} has no seminar name; give --seminar", file=sys.stderr)
             return 2
     else:
-        session = resumable(sessions, args.seminar, now) or store.create(data, args.seminar, now)
+        session = resumable(sessions, args.seminar, now)
+        if session is None or not store.raw_dir(data, session.id).is_dir():  # or deleted meanwhile
+            session = store.create(data, args.seminar, now)
 
+    session.until = args.until  # as typed: the page warns before it
     tz = zone(session.utc_offset_min)
     since, end = run_times(args.since, args.until, session.started, datetime.now(tz))
     args.session_id, args.since, args.until = session.id, since.isoformat(), end.isoformat()
@@ -447,7 +466,8 @@ def _run(argv=None) -> int:
         print(f"removed stale {stop}")
     me = psutil.Process()
     session.runner_pid, session.runner_created = me.pid, me.create_time()
-    session.state, session.ended = "recording", None
+    session.state, session.ended, session.gave_up = "recording", None, None
+    session.launched = datetime.now(timezone.utc).isoformat(timespec="seconds")
     store.save(data, session)
 
     log_dir = store.raw_dir(data, session.id) / "logs"
@@ -474,6 +494,7 @@ def _session(args, data, session, end, stop, log_dir, children, interrupted, sha
     if args.share:
         share.start(args, log_dir.parent, log_dir, interrupted)
     print(f"running until {end:%H:%M} {zone_label(end.tzinfo)}; stop with stop_session.ps1 or Ctrl+C")
+    ticked = time.time(), time.monotonic()
     while datetime.now(IST) < end:
         if interrupted.is_set():
             reason = "Ctrl+C"
@@ -482,10 +503,18 @@ def _session(args, data, session, end, stop, log_dir, children, interrupted, sha
             reason = "STOP file"
             break
         supervise(children, lambda c: _spawn(c.cmd, c.log_path, Path(args.raw).parent), time.monotonic())
+        for c in children:
+            if c.gave_up and c.name not in (session.gave_up or {}):
+                session.gave_up = {**(session.gave_up or {}),
+                                   c.name: datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                _save(data, session)
         if not any_alive(children):
             reason = "all children exited"
             break
         time.sleep(1.0)
+        before, ticked = ticked, (time.time(), time.monotonic())
+        if note_sleep(session, before, ticked):
+            _save(data, session)
     print(f"stopping: {reason}")
     session.state, session.ended = "finishing", datetime.now(timezone.utc).isoformat(timespec="seconds")
     _save(data, session)

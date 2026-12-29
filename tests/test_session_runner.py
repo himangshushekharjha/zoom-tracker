@@ -497,3 +497,76 @@ def test_no_job_object_is_a_warning_not_an_error(monkeypatch):
     monkeypatch.setattr(s.ctypes, "WinDLL", refuse, raising=False)
     assert s.end_children_with_this_process(say=said.append) is None
     assert said and said[0].startswith("WARNING")
+
+
+# carrying on after a normal end --------------------------------------------------------------------
+
+def ended(data, seminar, ago, state="done", **kwargs):
+    s = make(data, seminar, state=state, age=timedelta(hours=3), **kwargs)
+    s.ended = (datetime.now(IST) - ago).isoformat(timespec="seconds")
+    store.save(data, s)
+    return s
+
+
+@pytest.mark.parametrize("state,ago,runner_state,carried", [
+    ("done", timedelta(minutes=59), "dead", True),
+    ("done", timedelta(minutes=61), "dead", False),
+    ("failed", timedelta(minutes=5), "dead", True),     # its report failed
+    ("failed", timedelta(minutes=5), None, False),      # it never started
+    ("finishing", timedelta(minutes=5), "dead", False),  # its report is being built
+])
+def test_start_within_an_hour_of_the_end_carries_on(tmp_path, state, ago, runner_state, carried):
+    session = load("session")
+    s = ended(tmp_path, "Demo Seminar", ago, state, runner_state=runner_state)
+    found = session.resumable(store.list_sessions(tmp_path), "demo seminar", datetime.now(IST))
+    assert (found.id if found else None) == (s.id if carried else None)
+
+
+def test_the_command_line_carries_on_a_session_that_has_just_ended(runner, tmp_path):
+    data = tmp_path / "data"
+    s = ended(data, "Demo Seminar", timedelta(minutes=10))
+    s.gave_up = {"record_chat": s.ended}
+    store.save(data, s)
+    assert run(runner, data, "--seminar", "Demo Seminar", "--until", "23:59") == 0
+    done = only_session(data)
+    assert (done.id, done.started, done.state) == (s.id, s.started, "done")
+    during = seen(data, s.id, "raw")["session"]
+    assert during["ended"] is None and during["gave_up"] is None and during["until"] == "23:59"
+    assert during["launched"] > s.ended[:10]
+
+
+# a part that gave up, and a sleeping PC ------------------------------------------------------------
+
+def test_a_part_that_keeps_dying_is_written_into_the_session(runner, tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    (runner.TOOLS / "record_chat.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    raw = runner.TOOLS / "record_raw.py"
+    body = raw.read_text(encoding="utf-8").replace('Path(arg("--stop-file")).write_text("done")', """
+for _ in range(300):
+    if json.loads((folder / "session.json").read_text(encoding="utf-8")).get("gave_up"):
+        break
+    time.sleep(0.1)
+Path(arg("--stop-file")).write_text("done")""")
+    raw.write_text(body, encoding="utf-8")
+    real = runner.supervise
+    monkeypatch.setattr(runner, "supervise", lambda *a, **k: real(*a, **{**k, "backoff": 0.0}))
+    assert run(runner, data, "--seminar", "Demo Seminar") == 0
+    s = only_session(data)
+    assert set(s.gave_up) == {"record_chat"} and s.state == "done"
+    assert datetime.fromisoformat(s.gave_up["record_chat"]) > datetime.fromisoformat(s.started)
+
+
+@pytest.mark.parametrize("wall,steady,asleep", [
+    (1.0, 1.0, False),
+    (1920.0, 1920.0, True),
+    (1920.0, 1.0, False),       # the clock was changed, the PC didn't sleep
+])
+def test_the_runner_knows_when_the_pc_slept(wall, steady, asleep):
+    session = load("session")
+    s = store.Session(id="2026-01-07-1900-demo", seminar="Demo", utc_offset_min=330, started="2026-01-07T13:30:00+00:00")
+    assert session.note_sleep(s, (1_000_000.0, 50.0), (1_000_000.0 + wall, 50.0 + steady)) is asleep
+    if asleep:
+        a, b = (datetime.fromisoformat(x) for x in s.slept[0])
+        assert (b - a).total_seconds() == wall
+    else:
+        assert s.slept is None

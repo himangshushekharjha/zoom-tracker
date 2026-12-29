@@ -277,7 +277,8 @@ class Recorder:
         return s, _running(s, now)
 
     def start(self, seminar: str, until: str | None) -> Session:
-        """Record. A recording of this seminar that was cut off is carried on, so that it gets one report."""
+        """Record. A recording of this seminar that was cut off, or ended within the hour, is carried on, so that it
+        gets one report."""
         if not seminar.strip():
             raise ValueError("a seminar name is needed")
         now = datetime.now().astimezone()  # the PC's own zone
@@ -291,9 +292,9 @@ class Recorder:
             other = session.busy(sessions, None, now)
             if other:
                 raise Busy(f"already recording {other.seminar}")
-            cut_off = session.resumable(sessions, seminar, now)
-            if cut_off and cut_off.id not in self._building:
-                return self._carry_on(cut_off, until, now)
+            last = session.resumable(sessions, seminar, now)
+            if last and last.id not in self._building and store.raw_dir(self.root, last.id).is_dir():
+                return self._carry_on(last, until, now)
             s = store.create(self.root, seminar, now)
             s.until = until
             store.save(self.root, s)
@@ -301,7 +302,7 @@ class Recorder:
 
     def _carry_on(self, s: Session, until: str | None, now: datetime) -> Session:
         before = replace(s)
-        s.state, s.ended, s.until = "recording", None, until
+        s.state, s.ended, s.until, s.gave_up = "recording", None, until, None
         s.runner_pid = s.runner_created = None  # the dead one's: the new runner is waited for
         s.launched = now.astimezone(timezone.utc).isoformat(timespec="seconds")
         store.save(self.root, s)
@@ -419,6 +420,8 @@ class Recorder:
                     **session.child_options(self.root))
             self._keep(proc)
             self._building.add(sid)
+            s.state = "finishing"  # on disk, so that the command line doesn't carry it on meanwhile
+            session._save(self.root, s)
         threading.Thread(target=self._built, args=(sid, name, proc), daemon=True).start()
 
     def _built(self, sid: str, seminar: str, proc) -> None:
