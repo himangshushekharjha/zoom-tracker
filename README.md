@@ -58,21 +58,24 @@ wrong, and its browser tab shows **NOT RECORDING** or **CHECK ZOOM**. There is n
 | Number | Meaning |
 | --- | --- |
 | Here now | In the meeting at the last reading |
-| Joined | Came at any time |
+| Joined | While recording: how many count as Attended so far |
 | Attended | People on the class list who joined, and anyone you marked **Count as participant**. There is no minimum time |
 | Not joined | People on the class list who didn't join |
 | Guests | Names you marked as **Guest** |
 | Hosts and helpers | Zoom's hosts, and people whose Zoom name starts with a team symbol, who aren't on the class list |
 | Not sorted | Names nobody has decided about yet |
 
-Without a class list there is no **Not joined**, and **Attended** is everyone except hosts, helpers and guests.
+Without a class list there is no **Not joined**, and **Attended** is everyone except hosts, helpers, names written
+as `Guest / Inviter`, and names you marked **Guest** or **Don't count**.
 
 A Zoom name matches the class list only if it is the same name (capitals, symbols, numbers and pronouns don't matter),
 a name you matched before, the same words in another order, or the words run together.
 
-**Notes** are names that look like someone on the class list, but not enough to count by itself. Press
-**Attendance** on a session, then choose **Same person**, **Guest**, **Don't count** or **Count as
-participant**. **Undo** takes a choice back. Then press **Rebuild**, so the report matches.
+Names that aren't counted yet are listed under **Notes** (they look like someone on the class list) or
+**Unsorted names**. Press **Attendance** on a session to see them; for a report that is just ready they already
+show. For each name choose **Same person**, **Guest** or **Don't count**. A helper can also be marked **Count as
+participant**. **Undo**, under **Your choices**, takes a choice back. Then press **Rebuild**, so the report
+matches.
 
 A report may also say **Not recorded** with two times: the list couldn't be read then. That time isn't counted,
 and nobody is marked as having left because of it.
@@ -80,7 +83,7 @@ and nobody is marked as having left because of it.
 **What it can't do:**
 
 - It knows only what Zoom shows on screen.
-- Two people with exactly the same Zoom name may be counted as one.
+- Two people with the same Zoom name, or names that differ only in numbers or symbols, may be counted as one.
 - A guest with the same name as someone on the class list is counted as that person.
 - A Zoom update can change the screen and stop the reading.
 
@@ -110,6 +113,7 @@ Press Stop and wait for the report before you do either.
 | The Participants list is closed. Open it in Zoom. | Open **Participants** again |
 | Chat is not being recorded. Open Chat in Zoom. | Open **Chat** |
 | Some breakout rooms are closed up. | In the Breakout Rooms window, click the arrow next to each room |
+| The meeting seems to have ended. Press Stop to get your report. | Press **Stop** |
 | Recording has stopped. Press Start recording to carry on. | Press **Start recording** |
 | Names stopped being recorded at 19:40. Press Stop, then Start again. | Do that |
 | Zoom Tracker isn't running. Open it from its icon. | Open it from the icon. A recording that was running is still going |
