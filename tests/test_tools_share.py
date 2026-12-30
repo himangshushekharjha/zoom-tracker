@@ -1,9 +1,13 @@
+import http.client
 import importlib.util
+import sys
 import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,3 +92,139 @@ def test_serve_file(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---- the shared page is this one, and only for the names it is shared under ------------------------------
+
+def serving(server):
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    return server.server_address[1]
+
+
+def ask(port, path="/", host=None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", path, headers={"Host": host} if host else {})
+        response = connection.getresponse()
+        return response.status, response.read()
+    finally:
+        connection.close()
+
+
+def page_pointer(tmp_path):
+    page, pointer = tmp_path / "a.html", tmp_path / "ptr.txt"
+    page.write_text("<p>dash</p>")
+    pointer.write_text(str(page))
+    return pointer
+
+
+def test_serve_file_answers_only_to_its_own_names(tmp_path):
+    server = serve_file.make_server(page_pointer(tmp_path), 0)
+    port = serving(server)
+    try:
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}", "random-words-12.trycloudflare.com"):
+            assert ask(port, host=host) == (200, b"<p>dash</p>"), host
+        for host in ("evil.example", f"evil.example:{port}", "127.0.0.1", f"127.0.0.1:{port + 1}",
+                     "trycloudflare.com", "a.trycloudflare.com.evil.example", "evil.example/.trycloudflare.com"):
+            status, body = ask(port, host=host)
+            assert status == 403 and b"dash" not in body, host
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_serve_file_shows_its_marker_and_shares_its_port_with_nobody(tmp_path):
+    server = serve_file.make_server(page_pointer(tmp_path), 0, "made-up-marker")
+    port = serving(server)
+    try:
+        assert ask(port, "/_marker") == (200, b"made-up-marker")
+        assert not server.allow_reuse_address
+        with pytest.raises(OSError):
+            serve_file.make_server(page_pointer(tmp_path), port)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class Sharing:
+    """Share.start with the real page server and a stand-in for cloudflared."""
+
+    def __init__(self, tmp_path, monkeypatch, port=0):
+        self.said, self.tunnels = [], []
+        (tmp_path / "raw" / "s").mkdir(parents=True)
+        (tmp_path / "raw" / "s" / "dashboard.html").write_text("<p>dash</p>")
+        real = session._spawn
+
+        def spawn(cmd, log_path, cwd):
+            if cmd[0] != "cloudflared-stand-in":
+                return real(cmd, log_path, cwd)
+            self.tunnels.append(cmd)
+            return real([sys.executable, "-c", "import time; print('https://demo-words.trycloudflare.com', flush=True); "
+                                               "time.sleep(30)"], log_path, cwd)
+
+        monkeypatch.setattr(session, "_spawn", spawn)
+        self.args = SimpleNamespace(cloudflared="cloudflared-stand-in", python=sys.executable, share_port=port,
+                                    raw=str(tmp_path / "raw"))
+        self.dir = tmp_path / "raw" / "s"
+        self.share = session.Share()
+
+    def start(self):
+        return self.share.start(self.args, self.dir, self.dir, threading.Event(), timeout=20, say=self.said.append)
+
+
+def test_the_tunnel_leads_to_the_port_its_own_server_took(tmp_path, monkeypatch):
+    sharing = Sharing(tmp_path, monkeypatch)
+    try:
+        assert sharing.start(), sharing.said
+        port = int(sharing.tunnels[0][-1].rsplit(":", 1)[1])
+        assert port != 0 and ask(port) == (200, b"<p>dash</p>")
+    finally:
+        sharing.share.close()
+
+
+class Other(BaseHTTPRequestHandler):
+    """Another program's page. It repeats what it is asked."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"someone else's page " + self.path.encode())
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+def test_a_port_another_program_holds_gets_no_tunnel(tmp_path, monkeypatch):
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Other)
+    port = serving(other)
+    sharing = Sharing(tmp_path, monkeypatch, port)
+    try:
+        assert not sharing.start()
+        assert not sharing.tunnels and sharing.share.url is None and not sharing.share.procs
+        assert any(f"port {port}" in line and "another program" in line for line in sharing.said), sharing.said
+    finally:
+        sharing.share.close()
+        other.shutdown()
+        other.server_close()
+
+
+def test_no_tunnel_when_something_else_answers_for_the_server(tmp_path, monkeypatch):
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Other)
+    port = serving(other)
+    sharing = Sharing(tmp_path, monkeypatch)
+    spawn = session._spawn
+
+    def claims_the_port(cmd, log_path, cwd):  # a server that says it has the port which the other program answers
+        if "--marker" in cmd:
+            cmd = [sys.executable, "-c", f"import time; print('serving on http://127.0.0.1:{port}', flush=True); "
+                                         "time.sleep(30)"]
+        return spawn(cmd, log_path, cwd)
+
+    monkeypatch.setattr(session, "_spawn", claims_the_port)
+    try:
+        assert not sharing.start()
+        assert not sharing.tunnels and any("didn't answer" in line for line in sharing.said), sharing.said
+    finally:
+        sharing.share.close()
+        other.shutdown()
+        other.server_close()

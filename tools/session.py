@@ -15,7 +15,8 @@ script, which asks them to stop through the STOP file and then ignores further C
 report is written. A child that dies is restarted (at most 3 times) and reported here.
 
 Sharing (default on, --no-share to disable): the dashboard is also published through a free Cloudflare quick
-tunnel (anyone with the link can see it). After the final report the link switches to that report and stays
+tunnel (anyone with the link can see it), served on this PC from a free port or --share-port. The tunnel is started
+only once that port is known to lead to this run's own page. After the final report the link switches to that report and stays
 up for --share-after minutes after the session stopped; a new STOP file or Ctrl+C closes it early.
 """
 from __future__ import annotations
@@ -23,8 +24,10 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.wintypes as wt
+import http.client
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -78,6 +81,34 @@ def final_command(args) -> list[str]:
     if getattr(args, "to", None):
         cmd += ["--to", args.to]
     return cmd
+
+
+SERVING_RE = re.compile(r"on http://127\.0\.0\.1:(\d+)")  # what serve_file.py prints
+
+
+def _answers(port: int, marker: str) -> bool:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)  # no system proxy
+    try:
+        connection.request("GET", "/_marker")
+        return connection.getresponse().read(200) == marker.encode()
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def own_port(proc, log_path: Path, offset: int, marker: str, interrupted, timeout: float) -> int | None:
+    """The port the page server started by this run printed, once it has answered there with the marker."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not interrupted.is_set() and proc.poll() is None:
+        with log_path.open("rb") as f:
+            f.seek(offset)
+            found = SERVING_RE.search(f.read().decode("utf-8", "replace"))
+        if found:
+            port = int(found.group(1))
+            return port if _answers(port, marker) else None
+        time.sleep(0.1)
+    return None
 
 
 TUNNEL_URL_RE = re.compile(r"https://([a-z0-9][a-z0-9-]*)\.trycloudflare\.com", re.I)
@@ -142,12 +173,22 @@ class Share:
         try:
             pointer = day_dir / "share_pointer.txt"
             self.set_target(pointer, day_dir / "dashboard.html")
+            serve_log, marker = log_dir / "serve.log", secrets.token_urlsafe(16)
+            served = serve_log.stat().st_size if serve_log.exists() else 0
             srv = _spawn([args.python, "-u", str(TOOLS / "serve_file.py"), "--pointer", str(pointer),
-                          "--port", str(args.share_port)], log_dir / "serve.log", Path(args.raw).parent)
+                          "--port", str(args.share_port), "--marker", marker], serve_log, Path(args.raw).parent)
             self.procs.append(srv)
+            port = own_port(srv[0], serve_log, served, marker, interrupted, timeout)
+            if port is None:
+                why = (f"port {args.share_port} can't be used (another program may be using it)" if args.share_port
+                       else "the page's own server didn't answer")
+                say(f"WARNING: {why}; continuing without a share link (see {serve_log})")
+                self.close()
+                return False
+            say(f"the shared page on this PC: http://127.0.0.1:{port}")
             cf_log = log_dir / "cloudflared.log"
             offset = cf_log.stat().st_size if cf_log.exists() else 0  # ignore URLs from earlier runs
-            cf, _ = cfp = _spawn([exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{args.share_port}"],
+            cf, _ = cfp = _spawn([exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"],
                                  cf_log, Path(args.raw).parent)
             self.procs.append(cfp)
             self.pointer = pointer
@@ -403,7 +444,7 @@ def _run(argv=None) -> int:
     ap.add_argument("--share", dest="share", action="store_true", default=True,
                     help="publish the dashboard via a Cloudflare quick tunnel (default)")
     ap.add_argument("--no-share", dest="share", action="store_false", help="no server, no tunnel")
-    ap.add_argument("--share-port", type=int, default=8765)
+    ap.add_argument("--share-port", type=int, default=0, help="local port of the shared page (default: a free one)")
     ap.add_argument("--share-after", type=float, default=60.0, help="minutes the link stays up after the stop")
     ap.add_argument("--cloudflared", default=None,
                     help="path to cloudflared (default: PATH, then %%USERPROFILE%%\\tools-bin)")

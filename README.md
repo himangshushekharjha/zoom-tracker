@@ -135,7 +135,7 @@ change a choice, the page offers **Rebuild** until the report matches.
 
 | Output | Where |
 | --- | --- |
-| Live dashboard (refreshes every 60 s) | `data/raw/<session>/dashboard.html`; also `http://127.0.0.1:8765` when sharing is on |
+| Live dashboard (refreshes every 60 s) | `data/raw/<session>/dashboard.html`; when sharing is on, also at the local address the runner prints |
 | Final report | `data/reports/<session>/report-<date>-<HHMM>.html` (`...-final.html` if rebuilt on a later day) |
 | Excel workbook | same name, `.xlsx` |
 | Copy for email | same name, ending `-email.html` (**Copy to email** on the web page downloads it) |
@@ -214,7 +214,7 @@ With `auto = true` the report is emailed when a session ends. `--email` forces i
 | Nobody is recorded | Open Participants, un-minimise Zoom, then check `data/raw/<session>/logs/record_raw.log` |
 | No breakout data | Open the Breakout Rooms window and expand every room |
 | No chat | Open the Chat panel. It is read at the start, every 20 minutes, when you open it after it was closed, and at the end |
-| Share link doesn't open | Wait, or use `http://127.0.0.1:8765` on the same PC |
+| Share link doesn't open | Wait, or use the local address the runner printed, on the same PC |
 | Someone shows as "Not on roster" or in Notes | Press **Same person** on the web page (or add their Zoom name to `aliases`), then rebuild the report |
 
 ## Scheduled weekly mode (older)

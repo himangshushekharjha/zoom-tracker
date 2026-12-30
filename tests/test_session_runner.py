@@ -411,6 +411,19 @@ name, data = Path(sys.argv[0]).stem, Path.cwd()
 os.replace(data / "pids" / f"{name}.{os.getpid()}.tmp", data / "pids" / f"{name}.{os.getpid()}")
 if name == "tunnel":
     print("https://made-up-demo.trycloudflare.com", flush=True)
+if name == "serve_file":  # the runner starts the tunnel only once its page server has answered with its marker
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Marker(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(sys.argv[sys.argv.index("--marker") + 1].encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Marker)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"serving on http://127.0.0.1:{server.server_port}", flush=True)
 end = time.monotonic() + 60
 while time.monotonic() < end and ("--final" not in sys.argv and not (data / "STOP").exists()):
     time.sleep(0.1)
