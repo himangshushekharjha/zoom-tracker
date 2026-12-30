@@ -55,15 +55,15 @@ def _release(handle) -> None:
     _kernel32().CloseHandle(handle)
 
 
-def _page(port: int, token: str) -> str:
-    return f"http://127.0.0.1:{port}/?t={token}"
+def _page(port: int, path: str, token: str) -> str:
+    return f"http://127.0.0.1:{port}{path}?t={token}"
 
 
 def _running_page(root: Path) -> str | None:
     """The page of the copy in app.json, if it answers as Zoom Tracker: the token goes to nothing else."""
     try:
         saved = json.loads((root / "app.json").read_text(encoding="utf-8"))
-        port, token = int(saved["port"]), str(saved["token"])
+        port, path, token = int(saved["port"]), str(saved["path"]), str(saved["token"])
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)  # no system proxy
         try:
             connection.request("GET", "/ping")
@@ -72,7 +72,7 @@ def _running_page(root: Path) -> str | None:
             connection.close()
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return None
-    return _page(port, token) if answer == {"app": "zoom-tracker"} else None
+    return _page(port, path, token) if answer == {"app": "zoom-tracker"} else None
 
 
 def _open(open_browser, url: str) -> None:
@@ -96,8 +96,8 @@ def _serve(root: Path, make_checker, open_browser, idle_limit: float, tick: floa
     try:
         checker.start()  # after make_app, which pauses it if something is recording
         thread.start()
-        store.write_json(saved, {"port": server.server_port, "token": token})
-        _open(open_browser, _page(server.server_port, token))
+        store.write_json(saved, {"port": server.server_port, "path": server.base, "token": token})
+        _open(open_browser, _page(server.server_port, server.base, token))
         while thread.is_alive():  # until /api/quit
             thread.join(tick)
             if time.monotonic() - server.last_request > idle_limit and not server.busy():
@@ -115,7 +115,7 @@ def _quit(url: str) -> int | None:
     parts = urlsplit(url)
     connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=15)  # quit waits for a Start
     try:
-        connection.request("POST", "/api/quit", "{}", {
+        connection.request("POST", parts.path + "api/quit", "{}", {
             "Cookie": f"zt{parts.port}={parts.query.removeprefix('t=')}", "X-Zoom-Tracker": "1",
             "Content-Type": "application/json"})
         return connection.getresponse().status

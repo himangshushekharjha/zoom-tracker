@@ -2,6 +2,7 @@
 import base64
 import http.client
 import json
+import re
 import os
 import shutil
 import socket
@@ -70,8 +71,13 @@ class Client:
         self.port = server.server_port
         self.host = f"127.0.0.1:{self.port}"
         self.cookie = f"zt{self.port}={TOKEN}"
+        self.base = getattr(server, "base", "/")
 
     def send(self, method, path, body=None, headers=None):
+        """`path` is below the server's own random folder; /ping is at the root."""
+        return self.send_to(method, path if path == "/ping" else self.base + path[1:], body, headers)
+
+    def send_to(self, method, path, body=None, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         try:
             connection.request(method, path, body, headers if headers is not None else {"Cookie": self.cookie})
@@ -196,7 +202,7 @@ def test_post_needs_header_and_json(app):
 def status_of(app, extra: str) -> bytes:
     """The answer to a POST whose headers claim a body that is never sent."""
     with socket.create_connection(("127.0.0.1", app.port), timeout=30) as s:
-        s.sendall((f"POST /api/class-list/preview HTTP/1.1\r\nHost: {app.host}\r\nCookie: {app.cookie}\r\n"
+        s.sendall((f"POST {app.base}api/class-list/preview HTTP/1.1\r\nHost: {app.host}\r\nCookie: {app.cookie}\r\n"
                    f"X-Zoom-Tracker: 1\r\nContent-Type: application/json\r\n{extra}\r\n").encode())
         return s.recv(65536)
 
@@ -217,10 +223,29 @@ def test_a_stalled_client_holds_nothing_up(app):
 
 def test_token_link_sets_cookie_and_leaves_the_url(app):
     r = app.send("GET", f"/?t={TOKEN}", headers={})
-    assert (r.status, r.headers["Location"]) == (302, "/")
+    assert (r.status, r.headers["Location"]) == (302, app.base)
     cookie = r.headers["Set-Cookie"].split("; ")
-    assert cookie[0] == f"zt{app.port}={TOKEN}" and {"HttpOnly", "SameSite=Strict", "Path=/"} <= set(cookie)
+    assert cookie[0] == f"zt{app.port}={TOKEN}" and {"HttpOnly", "SameSite=Strict", f"Path={app.base}"} <= set(cookie)
 
+
+def test_everything_is_under_a_folder_nobody_can_guess(serve):
+    """A browser sends a cookie for 127.0.0.1 to every port on it. Only its path keeps it from another program's
+    page: that page can't know the folder, so it can't ask for it."""
+    app, second = serve(), serve()
+    assert re.fullmatch(r"/[A-Za-z0-9_-]{22}/", app.base) and app.base != second.base
+    refusal = app.send_to("GET", "/nothing", headers={})
+    assert refusal.status == 403 and b"Open Zoom Tracker from its icon." in refusal.body
+    with_cookie = {"Cookie": app.cookie}
+    for path in ("/", "/api/state", "/app.js", "/app.css", "/favicon.ico", f"/?t={TOKEN}", app.base[:-1],
+                 f"{app.base[:-1]}?t={TOKEN}", second.base, "/report/2026-01-07-1500-demo-seminar/html"):
+        r = app.send_to("GET", path, headers=with_cookie)
+        assert (r.status, r.body) == (403, refusal.body), path
+        assert "Location" not in r.headers and "Set-Cookie" not in r.headers, path
+    posted = app.send_to("POST", "/api/quit", b"{}", {**with_cookie, "X-Zoom-Tracker": "1",
+                                                     "Content-Type": "application/json"})
+    assert posted.status == 403 and app.thread.is_alive()
+    ping = app.send("GET", "/ping", headers={})
+    assert ping.json == {"app": "zoom-tracker"} and app.base.strip("/") not in str(ping.headers) + str(ping.body)
 
 def test_every_answer_has_the_safety_headers_and_no_banner(app):
     answers = [app.get("/api/state"), app.send("GET", "/api/state", headers={}), app.get("/nothing"),

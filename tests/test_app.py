@@ -53,6 +53,7 @@ class Launch:
         client = Client.__new__(Client)
         client.port, client.host = parts.port, parts.netloc
         client.cookie = f"zt{parts.port}={parts.query[2:]}"
+        client.base = parts.path
         return client
 
 
@@ -65,10 +66,14 @@ def test_second_launch_reuses_the_first(tmp_path):
     first = Launch(tmp_path / "data").start()
     try:
         saved = json.loads((first.root / "app.json").read_text(encoding="utf-8"))
-        url = f"http://127.0.0.1:{saved['port']}/?t={saved['token']}"
+        url = f"http://127.0.0.1:{saved['port']}{saved['path']}?t={saved['token']}"
+        assert len(saved["path"]) >= 24
         assert first.opened == [url] and len(saved["token"]) >= 40 and first.checker.running
         second = Launch(first.root, mutex=first.options["mutex"])
         assert second.run() == 0 and second.opened == [url] and not second.shown
+        parts = urlsplit(second.opened[0])
+        link = first.client().send_to("GET", f"{parts.path}?{parts.query}", headers={})
+        assert link.status == 302 and first.client().get("/").status == 200  # the second click's page works
         assert not second.checker.running and first.thread.is_alive()
     finally:
         assert first.client().post("/api/quit").status == 200
@@ -111,7 +116,7 @@ def test_a_copy_that_does_not_answer_gets_no_token(tmp_path, monkeypatch):
     try:
         root = tmp_path / "data"
         root.mkdir()
-        (root / "app.json").write_text(json.dumps({"port": 9, "token": "made-up"}), encoding="utf-8")
+        (root / "app.json").write_text(json.dumps({"port": 9, "token": "made-up", "path": "/made-up/"}), encoding="utf-8")
         launch = Launch(root, mutex=name)
         assert launch.run() == 1 and not launch.opened and "already running" in launch.shown[0]
     finally:

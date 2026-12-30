@@ -83,14 +83,14 @@ async function poll() {
   try {
     let state = null, sessions = null, problem = '', answered = true;
     try {
-      state = await get('/api/state?seminar=' + encodeURIComponent(seminarName()));
+      state = await get('api/state?seminar=' + encodeURIComponent(seminarName()));
     } catch (e) {
       problem = said(e);
       answered = e.status !== 0 && e.status !== 403;
     }
     if (answered) {
       try {
-        sessions = (await get('/api/sessions')).sessions;
+        sessions = (await get('api/sessions')).sessions;
       } catch (e) {
         problem = problem || said(e);
       }
@@ -208,7 +208,7 @@ function duration(seconds) {
 
 const count = (value) => (value === null || value === undefined ? '–' : String(value));
 const title = (s) => s.seminar || 'Unnamed recording';
-const reportUrl = (id, kind) => '/report/' + encodeURIComponent(id) + '/' + kind;
+const reportUrl = (id, kind) => 'report/' + encodeURIComponent(id) + '/' + kind;
 const isNews = (s) => s.id === ui.watch && (s.state === 'done' || s.state === 'failed');
 
 function boxMode() {
@@ -495,7 +495,7 @@ async function onSession(id, send) {
 }
 
 async function finish(id) {
-  const done = await onSession(id, () => post('/api/session/rebuild', {id}));
+  const done = await onSession(id, () => post('api/session/rebuild', {id}));
   if (done) {
     watch(id);
     delete ui.open[id];  // the new report opens its panel
@@ -510,7 +510,7 @@ async function finish(id) {
 }
 
 async function remove(id) {
-  if (await onSession(id, () => post('/api/session/delete', {id}))) {
+  if (await onSession(id, () => post('api/session/delete', {id}))) {
     ui.confirmDelete = null;
     ui.sessions = ui.sessions.filter((s) => s.id !== id);
     delete panels[id];
@@ -574,7 +574,7 @@ async function loadAttendance(p) {
   p.loading = true;
   try {
     // the first look at a big class list can take a while
-    const data = await get('/api/session/attendance?id=' + encodeURIComponent(p.id), 180000);
+    const data = await get('api/session/attendance?id=' + encodeURIComponent(p.id), 180000);
     if (asked !== p.asked) return;
     p.data = data;
     p.loadError = '';
@@ -609,7 +609,7 @@ function choose(p, choices) {
 
 async function sendChoices(p, choices) {
   try {
-    for (const choice of choices) await post('/api/choice', {seminar: p.seminar, ...choice});
+    for (const choice of choices) await post('api/choice', {seminar: p.seminar, ...choice});
   } catch (e) {
     p.error = e.message;
   }
@@ -838,7 +838,7 @@ async function lookUpList() {
   list.asking = name;
   const ticket = ++list.ticket;
   try {
-    const found = await get('/api/class-list?seminar=' + encodeURIComponent(name));
+    const found = await get('api/class-list?seminar=' + encodeURIComponent(name));
     if (ticket !== list.ticket) return;
     list.savedFor = name;
     list.saved = new Set(found.rows.map((r) => r.name)).size;
@@ -903,7 +903,7 @@ function dropDraft() {
 // Only the answer to the newest text or file counts.
 async function showPreview(seq, body) {
   try {
-    const found = await post('/api/class-list/preview', body);
+    const found = await post('api/class-list/preview', body);
     if (seq !== list.seq) return;
     list.preview = found;
   } catch (e) {
@@ -971,7 +971,7 @@ async function saveList() {
   $('paste').readOnly = true;
   render();
   try {
-    const done = await post('/api/class-list', {seminar, rows: list.preview.rows, columns: list.preview.columns});
+    const done = await post('api/class-list', {seminar, rows: list.preview.rows, columns: list.preview.columns});
     if (seminarName() === seminar) $('seminar').value = done.seminar;
     list.ticket++;  // an older look for the list must not undo this
     list.asking = null;
@@ -1051,7 +1051,7 @@ async function start() {
     generation++;
     render();
     try {
-      const done = await post('/api/start', {seminar, until: until.value});
+      const done = await post('api/start', {seminar, until: until.value});
       ui.startedId = done.id;
       watch(done.id);
     } catch (e) {
@@ -1081,7 +1081,7 @@ async function stop() {
   generation++;
   render();
   try {
-    await post('/api/stop', {id: active.id});
+    await post('api/stop', {id: active.id});
   } catch (e) {
     ui.stopping = null;
     ui.stopError = e.message;

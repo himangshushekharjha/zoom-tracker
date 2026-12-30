@@ -76,9 +76,10 @@ def test_every_input_has_a_label():
 
 def test_every_route_used_exists():
     script = read("app.js")
-    used = {(method.upper(), path) for method, path in re.findall(r"\b(get|post)\(\s*'(/api/[^'?]*)", script)}
+    used = {(method.upper(), path) for method, path in re.findall(r"\b(get|post)\(\s*'(api/[^'?]*)", script)}
+    used = {(method, "/" + path) for method, path in used}
     assert used <= set(web_app.ROUTES), used - set(web_app.ROUTES)
-    assert {path for _, path in used} == set(re.findall(r"'(/api/[^'?]*)", script))  # none called another way
+    assert {path for _, path in used} == {"/" + p for p in re.findall(r"'(api/[^'?]*)", script)}  # no other way
     assert {("GET", "/api/state"), ("GET", "/api/sessions"), ("GET", "/api/class-list"),
             ("POST", "/api/class-list/preview"), ("POST", "/api/class-list"), ("POST", "/api/start"),
             ("POST", "/api/stop"), ("POST", "/api/session/rebuild"), ("POST", "/api/session/delete"),
@@ -86,9 +87,12 @@ def test_every_route_used_exists():
     for kind in ("html", "xlsx", "live", "email"):
         assert web_app._REPORT_RE.fullmatch(f"/report/2026-01-07-1500-demo-seminar/{kind}")
         assert f"reportUrl(id, '{kind}')" in script or f", '{kind}')" in script
-    assert "'/report/' + encodeURIComponent(id) + '/' + kind" in script
+    assert "'report/' + encodeURIComponent(id) + '/' + kind" in script
     referenced = re.findall(r"(?:src|href)=\"([^\"]+)\"", read("index.html"))
-    assert referenced and set(referenced) <= set(web_app.PAGE_FILES)
+    assert referenced and {"/" + name for name in referenced} <= set(web_app.PAGE_FILES)
+    # the page sits in a folder made up at each start: an address from the root would miss it
+    for name in ("app.js", "index.html", "app.css"):
+        assert not re.search(r"""['"`(]/(?:api|report|app\.|ping)""", read(name)), name
 
 
 def test_every_id_the_script_uses_is_on_the_page():
@@ -141,7 +145,7 @@ def test_stop_is_reachable_while_starting_and_the_chat_warning_stays_beside_stop
 
 def test_the_page_shows_one_problem_and_marks_the_tab():
     script, page = read("app.js"), read("index.html")
-    assert "'/api/state?seminar=' + encodeURIComponent(seminarName())" in script
+    assert "'api/state?seminar=' + encodeURIComponent(seminarName())" in script
     assert "Carries on this evening's recording." in script
     assert "'Tip: '" not in script and "note($('rec-tip'), a.tip)" in script
     assert "note($('rec-stops'), a.stops)" in script and "CHECK ZOOM" in script

@@ -2,6 +2,7 @@
 
 The machine holds real people's names and any website open in the browser can try to reach this port, so every
 request passes one gate (Handler._handle) before it is routed, and no path from a request reaches the file system.
+The page and everything it asks for sit under a folder made up at each start (App.base).
 """
 from __future__ import annotations
 
@@ -503,10 +504,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(403, NOT_LET_IN)
             if self.command == "GET" and path == "/ping":
                 return self._json(200, {"app": "zoom-tracker"})
+            if not path.startswith(app.base):  # the same words as for a wrong cookie: no hint that there is more
+                raise Refused(403, NOT_LET_IN)
+            path = path[len(app.base) - 1:]  # "/api/state": what the routes are written as
             query = parse_qs(query)
             if self.command == "GET" and path == "/" and self._is_token(query.get("t", [""])[0]):
                 return self._send(302, b"", "text/plain", {
-                    "Location": "/", "Set-Cookie": f"{app.cookie}={app.token}; HttpOnly; SameSite=Strict; Path=/"})
+                    "Location": app.base,
+                    "Set-Cookie": f"{app.cookie}={app.token}; HttpOnly; SameSite=Strict; Path={app.base}"})
             if not self._has_cookie():
                 raise Refused(403, NOT_LET_IN)
             body = self._body(length) if self.command == "POST" else {}
@@ -649,6 +654,9 @@ class App(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.cookie = f"zt{self.server_port}"
+        # everything but /ping is under this folder. A browser sends a cookie for 127.0.0.1 to every port on it; with
+        # this as the cookie's path, another program's page can't get it, because it can't know what to ask for.
+        self.base = f"/{secrets.token_urlsafe(16)}/"
         self.log = _make_log(self.root)
         self.sync_checker()  # before the caller starts the checker: a recording may be running already
         threading.Thread(target=self._watch, daemon=True, name="zoom-pause").start()
