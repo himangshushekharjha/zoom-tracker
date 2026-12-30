@@ -128,7 +128,7 @@ def write_json(path: Path, data: dict) -> None:
     """Atomic: a temp file beside `path`, then os.replace."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
         _retry(lambda: os.replace(tmp, path))
     finally:

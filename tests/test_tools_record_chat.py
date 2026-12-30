@@ -185,3 +185,12 @@ def test_bottom_page_drops_rows_with_unknowable_time():
             {"sender": "C", "time": "", "text": "z"}]
     out = chat.bottom_page(page)
     assert [m["sender"] for m in out] == ["B", "C"] and out[1]["time"] == "20:01"
+
+
+def test_half_an_emoji_is_written_once(tmp_path):
+    message = {"sender": "Asha \ud83d", "time": "19:41", "text": "hi \ude00"}
+    s = chat.Sink(tmp_path / "chat.jsonl")
+    assert s.add([message]) == 1 and s.add([message]) == 0
+    assert chat.Sink(tmp_path / "chat.jsonl").add([message]) == 0  # nor again after a restart
+    line = (tmp_path / "chat.jsonl").read_text(encoding="utf-8")
+    assert '"Asha ?"' in line and '"hi ?"' in line

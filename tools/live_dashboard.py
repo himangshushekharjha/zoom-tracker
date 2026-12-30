@@ -1636,6 +1636,20 @@ def final_page(fm, live=False) -> str:
             + f"<script>window.STAMP='{_esc(fm['stamp'])}';\n{js}</script></body></html>")
 
 
+# Excel runs a cell that starts with one of these, and where its list separator is a semicolon, the text after one
+# too. "-)" is left alone: it is a smiley.
+_FORMULA = ("=", "+", "-", "@", "＝", "＋", "－", "＠")
+_AFTER_SEMICOLON_RE = re.compile(r";(?=\s*(?:[=+@＝＋－＠]|-(?!\))))")
+
+
+def csv_text(x):
+    """`x` as a CSV cell that a spreadsheet shows and never runs. Numbers stay numbers."""
+    if not isinstance(x, str):
+        return x
+    x = _AFTER_SEMICOLON_RE.sub(";'", x)
+    return "'" + x if x[:1] in ("\t", "\r") or x.lstrip().startswith(_FORMULA) else x
+
+
 def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | None = None, roster=None,
           *, seminar: str, tz: timezone = IST, choices: dict | None = None) -> str:
     """Render the page, with every time shown in `tz`. final=True: no auto-reload, health pill "Final". If `export`
@@ -1975,7 +1989,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         if not evs:
             return "<span class=none>none</span>"
         return "".join(f"<span class=chip>{EV_TXT[k][0]} "
-                       f"{(leave_label(name, t) if k == 'leave' else move_label.get((name, t), EV_TXT[k][1])).split(' (')[0]} "
+                       f"{esc((leave_label(name, t) if k == 'leave' else move_label.get((name, t), EV_TXT[k][1])).split(' (')[0])} "
                        f"<em>{fmt_t(t)}</em></span>" for t, k, name in evs)
 
     def room_chips(names):
@@ -2339,8 +2353,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
     persons.sort(key=lambda p: ((gm and gm["info"].get(p["primary"]) or ((2000, 0),))[0], p["name"].casefold()))
 
     if export is not None:
-        def cell(x):  # neutralise spreadsheet formulas
-            return "'" + x if isinstance(x, str) and x[:1] in ("=", "+", "-", "@") else x
+        cell = csv_text
         rows_out = []
         for p in persons:
             s = p["stats"]
@@ -2367,7 +2380,7 @@ def build(raw_dir: Path, since: datetime, final: bool = False, export: dict | No
         export["groups"] = gm
         export["chat"] = [[cell(g["name"]), tm, cell(tx)] for _, g in sorted(chats.items(), key=lambda kv: kv[1]["sort"])
                           for tm, tx in g["msgs"]]
-        export["events"] = [[fmt_s(t), cell(n), leave_label(n, t) if k == "leave" else move_label.get((n, t), EV_TXT[k][1])]
+        export["events"] = [[fmt_s(t), cell(n), cell(leave_label(n, t) if k == "leave" else move_label.get((n, t), EV_TXT[k][1]))]
                             for t, k, n in events]
         if final:
             export["summary_html"] = (
@@ -2402,7 +2415,7 @@ def stop_requested(path) -> bool:
 
 
 def write_csv(path: Path, header, rows) -> None:
-    with path.open("w", encoding="utf-8-sig", newline="") as f:
+    with path.open("w", encoding="utf-8-sig", errors="replace", newline="") as f:
         w = csv.writer(f)
         w.writerow(header)
         w.writerows(rows)
@@ -2498,12 +2511,12 @@ def run_final(raw_dir: Path, since: datetime, out_dir: Path, email: bool, config
     out_dir.mkdir(parents=True, exist_ok=True)
     now = _now().astimezone(tz)
     report = out_dir / "report.html"
-    report.write_text(page, encoding="utf-8")
+    report.write_text(page, encoding="utf-8", errors="replace")
     dated = out_dir / dated_report_name(now, since.astimezone(tz).date())
-    dated.write_text(page, encoding="utf-8")
+    dated.write_text(page, encoding="utf-8", errors="replace")
     dated.with_suffix(".xlsx").write_bytes(export["xlsx"])
     email_copy = dated.with_name(dated.stem + "-email.html")  # Gmail-safe: no embedded workbook or download script
-    email_copy.write_text(export["email_html"], encoding="utf-8")
+    email_copy.write_text(export["email_html"], encoding="utf-8", errors="replace")
     write_csv(out_dir / "people.csv", export["people_header"], export["people"])
     write_csv(out_dir / "chat.csv", ["name", "time", "message"], export["chat"])
     write_csv(out_dir / "events.csv", ["time", "name", "event"], export["events"])
@@ -2595,7 +2608,7 @@ def _run(argv=None) -> int:
             export: dict = {}
             page = build(raw_dir, since, export=export, roster=roster, seminar=seminar, tz=tz,
                          choices=saved_choices(data, seminar))
-            out.write_text(page, encoding="utf-8")
+            out.write_text(page, encoding="utf-8", errors="replace")
             write_live(raw_dir, export, tz)
         except Exception:  # keep the live page alive through a bad read or a locked file
             traceback.print_exc()

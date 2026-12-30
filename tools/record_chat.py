@@ -164,6 +164,8 @@ class Sink:
         new = 0
         with self.path.open("a", encoding="utf-8") as f:
             for m in msgs:
+                # half an emoji can't be written: "?", before the key, or a restart would add the message again
+                m = {k: v.encode("utf-8", "replace").decode() if isinstance(v, str) else v for k, v in m.items()}
                 key = self.key(m)
                 if key in self.seen:
                     continue

@@ -355,5 +355,5 @@ class Workbook:
             for name, xml in parts:
                 zi = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
                 zi.compress_type = zipfile.ZIP_DEFLATED
-                z.writestr(zi, xml.encode("utf-8"))
+                z.writestr(zi, xml.encode("utf-8", "replace"))
         return buf.getvalue()

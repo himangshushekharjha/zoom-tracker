@@ -669,3 +669,7 @@ def test_one_damaged_session_leaves_the_page_working_for_the_others(app, damage)
     assert app.post("/api/stop", {"id": sid}).status == 200
     wait_until(lambda: states()[sid] == "done")
     assert path.read_bytes() == before
+
+
+def test_a_report_runs_no_handler_written_into_it():
+    assert "script-src-attr 'none'" in web_app.REPORT_CSP

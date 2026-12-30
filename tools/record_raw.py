@@ -249,7 +249,7 @@ def append(path: Path, record: dict) -> bool:
     """Append one JSON line; an OSError (disk full, file locked) is logged, not fatal."""
     try:
         with _append_lock:
-            with open(path, "a", encoding="utf-8") as f:
+            with open(path, "a", encoding="utf-8", errors="replace") as f:  # half an emoji: "?"
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
                 f.flush()
         return True

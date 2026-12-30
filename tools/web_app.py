@@ -44,8 +44,9 @@ JUST_STOPPED = timedelta(hours=1)  # how long a recording that stopped by itself
 PAGE_FILES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
               "/app.js": ("app.js", "text/javascript")}
 PAGE_CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-REPORT_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "
-              "base-uri 'none'; form-action 'none'")
+# the report's scripts attach their own handlers, so handlers written into the HTML can be refused
+REPORT_CSP = ("default-src 'none'; script-src 'unsafe-inline'; script-src-attr 'none'; style-src 'unsafe-inline'; "
+              "img-src data: blob:; base-uri 'none'; form-action 'none'")
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _SID = r"\d{4}-\d{2}-\d{2}[a-z0-9-]{0,100}"
 _CLOCK_RE = re.compile(r"([01]?\d|2[0-3]):[0-5]\d", re.ASCII)

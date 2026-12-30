@@ -28,9 +28,17 @@ _HEADING_RE = re.compile(r"^(Waiting room|Joined) \((\d+)\), (Expanded|Collapsed
 _ADMIT_RE = re.compile(r",\s*Press Space to admit\.?\s*$", re.I)
 
 
+def _heading(item: str):
+    """The match of a section heading, or None. A person can take a heading as their name: their row has the status
+    fields after it, or is a waiting-room row."""
+    if STATUS_RE.search(item) or _ADMIT_RE.search(item):
+        return None
+    return _HEADING_RE.match(item)
+
+
 def in_meeting(item: str) -> bool:
     """False for a section heading, for somebody still in the waiting room and for a row without a name."""
-    return not (_HEADING_RE.match(item) or _ADMIT_RE.search(item)) and bool(person(item))
+    return not (_heading(item) or _ADMIT_RE.search(item)) and bool(person(item))
 
 
 def waiting(item: str) -> bool:
@@ -42,7 +50,7 @@ def meeting_rows(items):
     """(rows of people in the meeting, the number in the "Joined (N)" heading or None, is that section closed)."""
     joined, collapsed = None, False
     for item in items:
-        m = _HEADING_RE.match(item)
+        m = _heading(item)
         if m and m.group(1) == "Joined":
             joined, collapsed = int(m.group(2)), m.group(3) == "Collapsed"
     return [i for i in items if in_meeting(i)], joined, collapsed

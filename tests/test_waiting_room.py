@@ -180,3 +180,23 @@ def test_live_health_counts_only_people_in_the_meeting(tmp_path):
     path.write_text(json.dumps({"ts": now.isoformat(), "status": "ok", "items": WAITING, "expected": None}) + "\n",
                     encoding="utf-8")
     assert recording._tail(path).count == 2
+
+
+@pytest.mark.parametrize("name", ["Joined (1), Collapsed", "Joined (99), Expanded", "Waiting room (3), Collapsed"])
+def test_a_name_that_looks_like_a_heading_is_a_person(name):
+    fake = row(name)
+    rows, joined, collapsed = rawnames.meeting_rows(["Joined (2), Expanded", HOST, fake])
+    assert rows == [HOST, fake] and joined == 2 and not collapsed
+
+
+def test_a_waiting_row_that_looks_like_a_heading_is_not_one():
+    for text in ("Joined (99), Collapsed, Press Space to admit", admit("Joined (1), Collapsed")):
+        rows, joined, collapsed = rawnames.meeting_rows(["Joined (1), Expanded", HOST, text])
+        assert rows == [HOST] and joined == 1 and not collapsed, text
+
+
+def test_a_heading_like_name_does_not_mark_the_read_collapsed(monkeypatch):
+    names = [HOST] + [row(f"Person {i:02}") for i in range(20)] + [row("Joined (99), Collapsed")]
+    got = rr.read_panel([window(monkeypatch, List(["Joined (22), Expanded"] + names, 5), 22)])
+    assert got["status"] == "ok" and not got["partial"] and got["expected"] == 22
+    assert rawnames.good_read(got)

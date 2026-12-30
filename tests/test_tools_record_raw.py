@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -119,3 +120,9 @@ def test_read_panel_without_scroll_leaves_the_list_alone(monkeypatch):
     monkeypatch.setattr(rr, "wheel_collect", lambda *a: pytest.fail("scrolled"))
     panel = rr.read_panel([win], scroll=False)
     assert panel["status"] == "panel_collapsed" and panel["scrolled"] is False and panel["items"] == [row.Name]
+
+
+def test_half_an_emoji_does_not_lose_a_read(tmp_path):
+    path = tmp_path / "panel.jsonl"
+    assert rr.append(path, {"items": ["Asha Demo \ud83d"]})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"items": ["Asha Demo ?"]}
