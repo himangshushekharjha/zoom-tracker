@@ -77,7 +77,9 @@ def _visible(value) -> str:
 def _private_removed(text: str) -> str:
     """`text` without emails and phone numbers."""
     if "@" in text or "＠" in text:
-        text = _EMAIL_RE.sub(" ", text).replace("@", " ").replace("＠", " ")  # "@Asha" keeps the name
+        if "." in text:  # an email needs one, and the pattern is the slow step on a crafted value
+            text = _EMAIL_RE.sub(" ", text)
+        text = text.replace("@", " ").replace("＠", " ")  # "@Asha" keeps the name
     text = _PHONE_RE.sub(" ", text)
     return " ".join(_EMPTY_BRACKETS_RE.sub(" ", text).split())
 
