@@ -95,3 +95,10 @@ def test_build_refuses_a_version_the_project_does_not_have(tmp_path):
     built = build(tmp_path, "-PayloadOnly", "-Version", "9.9.9")
     assert built.returncode != 0 and "pyproject.toml" in built.stdout + built.stderr
     assert not (tmp_path / "out" / "payload").exists()
+
+
+def test_no_one_line_run_holds_a_colon_and_a_space():
+    """Unquoted, such a value is not YAML, and GitHub rejects the whole file."""
+    for path in WORKFLOWS.glob("*.yml"):
+        for value in re.findall(r"(?m)^\s*(?:- )?run:[ \t]+(.+)$", path.read_text(encoding="utf-8")):
+            assert value[0] in "|>\"'" or ": " not in value, f"{path.name}: {value}"

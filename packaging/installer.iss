@@ -50,8 +50,11 @@ var
   Ran: Boolean;
 begin
   Result := '';
-  if not FileExists(ExpandConstant('{app}\python\python.exe')) or not FileExists(ExpandConstant('{app}\tools\app.py')) then
-    exit;  // nothing installed yet
+  // Nothing installed: none of the program folders. Folders, not files: a part of an install, such as one that
+  // RemoveOld left half deleted, must lead to the question below, and it can lack both python.exe and app.py
+  if not DirExists(ExpandConstant('{app}\python')) and not DirExists(ExpandConstant('{app}\tools'))
+      and not DirExists(ExpandConstant('{app}\src')) then
+    exit;
   Ran := Exec(ExpandConstant('{app}\python\python.exe'), ExpandConstant('"{app}\tools\app.py" --quit'),
     ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code);
   if Ran and (Code = 0) then
@@ -83,7 +86,11 @@ begin
   Path := ExpandConstant('{app}\') + Folder;
   if DirExists(Path) then
     if not DelTree(Path, True, True, True) then
-      RaiseException('The old version could not be removed from ' + Path + '. Restart your PC, then run this installer again.');
+    begin
+      SuppressibleMsgBox('The old version could not be removed from ' + Path + '. Restart your PC, then run this installer again.',
+        mbCriticalError, MB_OK, IDOK);
+      Abort;  // stops Setup here; RaiseException would put "Runtime error (at ...)" before the message
+    end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
