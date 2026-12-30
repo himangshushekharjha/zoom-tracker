@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import smtplib
+import ssl
 import time
 from email.message import EmailMessage
 from pathlib import Path
@@ -46,10 +47,11 @@ def send_report(cfg: EmailConfig, subject: str, html_body: str, attachments: Ite
     if not user or not password:
         raise EmailError(f"set the {USER_ENV} and {PASSWORD_ENV} environment variables")
     msg = build_message(user, cfg, subject, html_body, list(attachments))
+    context = ssl.create_default_context()  # without one the server's certificate is not checked
     last: Exception | None = None
     for attempt in range(1, attempts + 1):
         try:
-            with smtp_factory(cfg.host, cfg.port, timeout=60) as smtp:
+            with smtp_factory(cfg.host, cfg.port, timeout=60, context=context) as smtp:
                 smtp.login(user, password)
                 smtp.send_message(msg)
             return

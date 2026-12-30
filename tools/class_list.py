@@ -35,8 +35,9 @@ _MAX_CELL = 2000  # a spreadsheet cell; an aliases cell holds several values
 _HEADERS = {"name": "name", "full name": "name", "participant": "name", "first name": "first",
             "last name": "last", "surname": "last", "group": "group", "communicator": "communicator",
             "role": "role", "aliases": "aliases", "listed": "listed"}
-# an email needs a dotted domain: "Asha@Pune" is a Zoom name
-_EMAIL_RE = re.compile(r"""<?[^\s<>()\[\],;:"|/]+[@＠][^\s<>()\[\],;:"|/@＠.]+(?:\.[^\s<>()\[\],;:"|/@＠.]+)+\.?>?""")
+# an email needs a dotted domain: "Asha@Pune" is a Zoom name. The part before the @ holds no @ and is only tried from its
+# own start: otherwise a long value takes a time that grows with its square, and a crafted list keeps the app busy.
+_EMAIL_RE = re.compile(r"""<?(?<![^\s<>()\[\],;:"|/@＠])[^\s<>()\[\],;:"|/@＠]+[@＠][^\s<>()\[\],;:"|/@＠.]+(?:\.[^\s<>()\[\],;:"|/@＠.]+)+\.?>?""")
 _PHONE_RE = re.compile(r"\+?\(?\d(?:[\W_]{0,4}\d){7,}\)?")  # 8 or more digits with any punctuation between
 _EMPTY_BRACKETS_RE = re.compile(r"\([\s+\-]*\)|\[\s*\]|\{\s*\}|<\s*>")
 _NUMBERING_RE = re.compile(r"^(?:(?:#\s*\d+|\(\d+\)|\d+\s*[.)\]:]|\d+\s*[-–—](?=\s))\s*)+")
@@ -60,8 +61,11 @@ class ParsedList:
 
 def _visible(value) -> str:
     """One line of text without control or invisible characters (the joiners Indic scripts use stay)."""
+    text = str(value or "")[:_MAX_RAW]
+    if text.isprintable():  # nothing to take out: looking at each character of a long list is slow
+        return " ".join(text.split())
     out = []
-    for c in str(value or "")[:_MAX_RAW]:
+    for c in text:
         kind = unicodedata.category(c)
         if c.isspace() or kind == "Cc":
             out.append(" ")
@@ -83,7 +87,7 @@ def _has_letter(text: str) -> bool:
 
 
 def _is_number(word: str) -> bool:
-    return any(c.isdigit() for c in word) and all(c.isdigit() or c == "+" or unicodedata.category(c)[0] == "P" for c in word)
+    return not word.isalpha() and any(map(str.isdigit, word)) and all(c.isdigit() or c == "+" or unicodedata.category(c)[0] == "P" for c in word)
 
 
 def _until_stable(step, text: str) -> str:
@@ -95,7 +99,9 @@ def _until_stable(step, text: str) -> str:
 
 def _name_step(text: str) -> str:
     text = _NUMBERING_RE.sub("", _private_removed(text))
-    text = " ".join(w for w in text.split() if w != "." and not _is_number(w))
+    words = text.split()
+    dropped = {w for w in set(words) if w == "." or _is_number(w)}  # each word once: a long list repeats them
+    text = " ".join(w for w in words if w not in dropped)
     text = text.lstrip(_FORMULA + " ,;:.|/)]>•·▪◦‣●*–—")
     return text[:MAX_NAME].rstrip(" ,;:|/(<[{-–—")
 
@@ -107,7 +113,7 @@ def _clean_name(value) -> str:
 
 
 def _clean_value(value) -> str:
-    """An alias or communicator. Gentler than a name: "Sundaram ." and "Asha 2" are real Zoom names."""
+    """An alias or communicator. Gentler than a name: Zoom names like "Demo ." and "Asha 2" are kept."""
     def step(text):
         text = _private_removed(text.replace("|", " ")).lstrip(_FORMULA + " ")
         return text[:MAX_NAME].rstrip()
@@ -212,7 +218,8 @@ def _parse_table(table, *, commas: bool = False) -> ParsedList:
             record = {field: cells.get(col, "").strip() for col, field in header.items()}
             record["name"] = record.get("name") or f"{record.get('first', '')} {record.get('last', '')}"
         else:  # drop ids, phone numbers, emails and lone punctuation; the rest is the name
-            record = {"name": " ".join(v for v in cells.values() if _clean_name(v))}
+            # a single cell is cleaned once, by _tidy
+            record = {"name": " ".join(v for v in cells.values() if len(cells) == 1 or _clean_name(v))}
         aliases += record.get("aliases", "").count("|")
         records.append(record)
     if aliases > MAX_ALIASES:

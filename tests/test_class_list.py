@@ -1,6 +1,7 @@
 import io
 import re
 import sys
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -431,3 +432,12 @@ def test_an_at_sign_without_a_dotted_domain_is_not_an_email(tmp_path, typed, sav
                                    "asha@example.com."])
 def test_emails_with_a_dotted_domain_are_removed(email):
     assert names(parse_text(f"Asha Rao {email}")) == ["Asha Rao"]
+
+
+@pytest.mark.parametrize("cell", ["a@" * 150, "a" * 298 + "a@", "a." * 149 + "@", "a@b." * 75, "<a" * 150,
+                                  "a＠" * 150], ids=["at", "long", "dots", "short-domains", "angles", "wide-at"])
+def test_a_crafted_list_does_not_keep_the_app_busy(cell):
+    started = time.process_time()
+    parse_text(f"{cell}\n" * 5000)
+    # 1 to 2 s on an ordinary PC, where a slow pattern takes 30 to 80; the room is for a busy or slow test machine
+    assert time.process_time() - started < 10

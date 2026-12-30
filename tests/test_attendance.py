@@ -370,12 +370,12 @@ def test_exact_and_guest_names_need_no_fuzzy_matching(tmp_path, monkeypatch):
 
 
 def test_an_accepted_guest_is_not_lost_to_a_near_match(tmp_path):
-    """Only the same name (or an alias) is "on the class list"; "Ravi Kumar S" just looks like Ravi Kumar."""
-    save_list(tmp_path, *CLASS)
-    assert now(tmp_path, people("Ravi Kumar S")).attended == []
-    choose(tmp_path, SEMINAR, "Ravi Kumar S / Asha", "guest")
-    a = now(tmp_path, people("Ravi Kumar S"))
-    assert a.attended == [] and a.guests == ["Ravi Kumar S"] and "Ravi Kumar" in a.not_joined
+    """Only the same name (or an alias) is "on the class list"; "Colin Testerly Q" just looks like Colin Testerly."""
+    save_list(tmp_path, "Asha Rao", "Colin Testerly")
+    assert now(tmp_path, people("Colin Testerly Q")).attended == []
+    choose(tmp_path, SEMINAR, "Colin Testerly Q / Asha", "guest")
+    a = now(tmp_path, people("Colin Testerly Q"))
+    assert a.attended == [] and a.guests == ["Colin Testerly Q"] and "Colin Testerly" in a.not_joined
 
 
 def test_nobody_is_in_two_lists(tmp_path):

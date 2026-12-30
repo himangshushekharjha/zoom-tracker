@@ -1,4 +1,5 @@
 import smtplib
+import ssl
 
 import pytest
 
@@ -14,7 +15,7 @@ class FakeSMTP:
         self.failures, self.auth_error = failures, auth_error
         self.calls, self.sent, self.login_args = [], [], None
 
-    def __call__(self, host, port, timeout):
+    def __call__(self, host, port, timeout, context=None):
         self.calls.append((host, port))
         return self
 
@@ -73,3 +74,15 @@ def test_auth_error_is_not_retried():
     with pytest.raises(EmailError, match="rejected"):
         send_report(CFG, "s", "<p/>", env=ENV, smtp_factory=smtp, sleep=lambda s: None)
     assert len(smtp.calls) == 1
+
+
+def test_the_server_certificate_and_name_are_checked():
+    seen = {}
+
+    def factory(host, port, timeout, context=None):
+        seen["context"] = context
+        return FakeSMTP()
+
+    send_report(CFG, "s", "<p/>", env=ENV, smtp_factory=factory, sleep=lambda s: None)
+    context = seen["context"]
+    assert context is not None and context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
