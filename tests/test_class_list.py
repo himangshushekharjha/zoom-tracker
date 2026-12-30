@@ -435,7 +435,8 @@ def test_emails_with_a_dotted_domain_are_removed(email):
 
 
 @pytest.mark.parametrize("cell", ["a@" * 150, "a" * 298 + "a@", "a." * 149 + "@", "a@b." * 75, "<a" * 150,
-                                  "a＠" * 150], ids=["at", "long", "dots", "short-domains", "angles", "wide-at"])
+                                  "a＠" * 150, "." + "a@" * 149, "a@" * 149 + "."],
+                         ids=["at", "long", "dots", "short-domains", "angles", "wide-at", "dot-first", "dot-last"])
 def test_a_crafted_list_does_not_keep_the_app_busy(cell):
     started = time.process_time()
     parse_text(f"{cell}\n" * 5000)

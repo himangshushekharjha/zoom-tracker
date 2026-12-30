@@ -4,6 +4,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import textwrap
 import time
 from argparse import Namespace
@@ -583,3 +584,47 @@ def test_the_runner_knows_when_the_pc_slept(wall, steady, asleep):
         assert (b - a).total_seconds() == wall
     else:
         assert s.slept is None
+
+
+# ---- a share process that ends takes the whole link with it ------------------------------------------------
+
+def shared(s, share, folder):
+    """Give `share` one process that has already ended, as if the page's server or the tunnel had died."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait(timeout=30)
+    share.procs = [(proc, open(folder / "share.log", "a", encoding="utf-8"))]
+    share.url, share.pointer = "https://made-up-demo.trycloudflare.com", folder / "share_pointer.txt"
+
+
+def test_a_share_process_that_ends_while_recording_closes_the_share(runner, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "data"
+    (runner.TOOLS / "record_raw.py").write_text(textwrap.dedent(COMMON) + "wait_for_stop()\n", encoding="utf-8")
+    closed = []
+
+    class Share(runner.Share):
+        def start(self, args, day_dir, log_dir, interrupted, **kw):
+            shared(runner, self, tmp_path)
+            return True
+
+        def close(self):
+            if self.procs:
+                closed.append(True)
+                (data / "STOP").write_text("test")  # ends this run
+            super().close()
+
+    monkeypatch.setattr(runner, "Share", Share)
+    assert runner.main(["--data", str(data), "--no-email", "--share-after", "0", "--seminar", "Demo Seminar"]) == 0
+    out = capsys.readouterr().out
+    assert closed == [True] and "the share link is closed" in out
+    assert "made-up-demo" not in out and "stays up" not in out  # nobody is sent to a link that leads nowhere
+
+
+def test_a_share_process_that_ends_after_the_recording_closes_the_share(tmp_path, monkeypatch, capsys):
+    s = load("session")
+    share, interrupted = s.Share(), threading.Event()
+    shared(s, share, tmp_path)
+    monkeypatch.setattr(s.time, "sleep", lambda seconds: interrupted.set())  # else it holds for an hour
+    args = Namespace(raw=str(tmp_path / "raw"), share_after=60.0)
+    s._hold_share(args, share, tmp_path / "logs", tmp_path / "STOP", interrupted, datetime.now(IST))
+    out = capsys.readouterr().out
+    assert "the share link is closed" in out and "Ctrl+C: closing share" not in out and not share.procs

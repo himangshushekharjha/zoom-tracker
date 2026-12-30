@@ -1636,17 +1636,17 @@ def final_page(fm, live=False) -> str:
             + f"<script>window.STAMP='{_esc(fm['stamp'])}';\n{js}</script></body></html>")
 
 
-# Excel runs a cell that starts with one of these, and where its list separator is a semicolon, the text after one
-# too. "-)" is left alone: it is a smiley.
+# Excel runs a cell that starts with one of these, and text that starts a new cell or row part way through: after a
+# line break, or after a semicolon where that is the list separator. "-)" is left alone: it is a smiley.
 _FORMULA = ("=", "+", "-", "@", "＝", "＋", "－", "＠")
-_AFTER_SEMICOLON_RE = re.compile(r";(?=\s*(?:[=+@＝＋－＠]|-(?!\))))")
+_AFTER_BREAK_RE = re.compile(r"([;\r\n])(?=\s*(?:[=+@＝＋－＠]|-(?!\))))")
 
 
 def csv_text(x):
     """`x` as a CSV cell that a spreadsheet shows and never runs. Numbers stay numbers."""
     if not isinstance(x, str):
         return x
-    x = _AFTER_SEMICOLON_RE.sub(";'", x)
+    x = _AFTER_BREAK_RE.sub(r"\1'", x)
     return "'" + x if x[:1] in ("\t", "\r") or x.lstrip().startswith(_FORMULA) else x
 
 

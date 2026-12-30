@@ -115,7 +115,7 @@ def test_half_an_emoji_does_not_lose_the_report(tmp_path):
 
 # ---- the CSVs open in a spreadsheet ---------------------------------------------------------------------
 
-@pytest.mark.parametrize("text", ["=1+1", "+1", "-1+1", "@x", "\t=1+1", " =1+1", "\r=1+1", "\tplain", "  -1+1",
+@pytest.mark.parametrize("text", ["=1+1", "+1", "-1+1", "@x", "\t=1+1", " =1+1", "\rplain", "\tplain", "  -1+1",
                                   "\uff1d1+1", "\uff0b1", "\uff0d1", "\uff20x"])
 def test_a_cell_that_could_run_is_quoted(text):
     assert ld.csv_text(text) == "'" + text
@@ -141,3 +141,10 @@ def test_a_room_title_cannot_run_in_the_events_csv(tmp_path):
     ld.build(tmp_path / "raw", T0, final=True, export=export, seminar="Demo")
     events = [e[2] for e in export["events"]]
     assert any(";'=1+1" in e for e in events) and not any(";=1+1" in e for e in events)
+
+
+@pytest.mark.parametrize("text,safe", [("hi\n=1+1", "hi\n'=1+1"), ("a\r@b", "a\r'@b"), ("x\n  \uff0b1", "x\n'  \uff0b1"),
+                                       ("see you\nbye ;-)", "see you\nbye ;-)"), ("a\n-) b", "a\n-) b"),
+                                       ("\r=1+1", "'\r'=1+1")])
+def test_text_after_a_line_break_is_quoted_too(text, safe):
+    assert ld.csv_text(text) == safe

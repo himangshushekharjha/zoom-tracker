@@ -218,6 +218,16 @@ class Share:
         tmp.write_text(str(Path(target).resolve()), encoding="utf-8")
         os.replace(tmp, pointer)
 
+    def lost(self, say=print) -> bool:
+        """Close the share if its server or tunnel has ended: half a link leads nowhere, or, once the server's port
+        is free, to whatever takes it."""
+        if not any(proc.poll() is not None for proc, _ in self.procs):
+            return False
+        self.close()
+        self.url = None
+        say("WARNING: the shared page's server or tunnel ended; the share link is closed")
+        return True
+
     def close(self) -> None:
         for proc, _ in self.procs:
             if proc.poll() is None:
@@ -543,6 +553,7 @@ def _session(args, data, session, end, stop, log_dir, children, interrupted, sha
         if stop.exists():
             reason = "STOP file"
             break
+        share.lost()
         supervise(children, lambda c: _spawn(c.cmd, c.log_path, Path(args.raw).parent), time.monotonic())
         for c in children:
             if c.gave_up and c.name not in noted:  # an earlier run's entry stays until this one has its own
@@ -598,6 +609,8 @@ def _hold_share(args, share, log_dir, stop, interrupted, stopped_at) -> None:
     deadline = share_deadline(stopped_at, args.share_after)
     print(f"share link stays up until {deadline:%H:%M} IST (run stop_session.ps1 or Ctrl+C to close it early)")
     while datetime.now(IST) < deadline:
+        if share.lost():
+            break
         if interrupted.is_set():
             print("Ctrl+C: closing share")
             break
