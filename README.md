@@ -45,13 +45,17 @@ matter. If it differs, delete the file and don't run it.
 4. **Press Start recording** when **3. Zoom** says **Zoom is ready.** If it isn't ready, the button says
    **Start anyway**. **Stop at (optional)** takes a time such as 21:30. Without one, recording stops by itself
    after 12 hours.
-5. **Press Stop, then Yes, stop, before you end the meeting**, so the last chat messages are saved. When the
-   report is ready it appears under **Past sessions**: **Report**, **Excel**, and **Copy to email** (this only
-   downloads a copy that you can attach yourself; nothing is sent).
+5. **Press Stop, then Yes, stop, before you end the meeting.** Keep the meeting and **Chat** open until the
+   report appears under **Past sessions**: the last chat messages are read after Stop. There you get **Report**,
+   **Excel**, and **Copy to email** (only a download for you to attach; nothing is sent). For the WhatsApp text,
+   press **Attendance**, then **Copy for WhatsApp**.
 
-While it records, keep the PC plugged in, unlocked, with the lid open. Zoom Tracker keeps the PC from going to
-sleep while it records. You can close the page: recording carries on. Look at the page now and then. It says what is
-wrong, and its browser tab shows **NOT RECORDING** or **CHECK ZOOM**. There is no sound or pop-up.
+While it records, keep the PC plugged in, unlocked, with the lid open; Zoom Tracker keeps it from going to sleep.
+You can close the page: recording carries on. Look at it now and then: it says what is wrong, and its browser tab
+shows **NOT RECORDING** or **CHECK ZOOM**. There is no sound or pop-up.
+
+Starting the same seminar name again within an hour of stopping carries on the same recording. One that was cut
+off carries on if it started less than 12 hours ago.
 
 ## What the numbers and Notes mean
 
@@ -62,23 +66,32 @@ wrong, and its browser tab shows **NOT RECORDING** or **CHECK ZOOM**. There is n
 | Attended | People on the class list who joined, and anyone you marked **Count as participant**. There is no minimum time |
 | Not joined | People on the class list who didn't join |
 | Guests | Names you marked as **Guest** |
-| Hosts and helpers | Zoom's hosts, and people whose Zoom name starts with a team symbol, who aren't on the class list |
-| Not sorted | Names nobody has decided about yet |
+| Hosts and helpers | Not on the class list: Zoom's hosts, and team members known by a symbol before their Zoom name, such as `# Hema Demo` |
+| Not sorted | Names nobody has decided about yet (the page says they are **still open**) |
+| In Zoom | Everyone who was in the meeting (in the report) |
 
 Without a class list there is no **Not joined**, and **Attended** is everyone except hosts, helpers, names written
-as `Guest / Inviter`, and names you marked **Guest** or **Don't count**.
+as `Guest / Inviter` (such as `Meena / Ravi Demo`: Meena, invited by Ravi), and names you marked **Guest** or
+**Don't count**.
 
 A Zoom name matches the class list only if it is the same name (capitals, symbols, numbers and pronouns don't matter),
 a name you matched before, the same words in another order, or the words run together.
 
-Names that aren't counted yet are listed under **Notes** (they look like someone on the class list) or
-**Unsorted names**. Press **Attendance** on a session to see them; for a report that is just ready they already
-show. For each name choose **Same person**, **Guest** or **Don't count**. A helper can also be marked **Count as
-participant**. **Undo**, under **Your choices**, takes a choice back. Then press **Rebuild**, so the report
-matches.
+Press **Attendance** on a session to see the names still open (for a report that is just ready they already
+show). The heading says **Notes** (names that look like someone on the class list), **Unsorted names**, or **Notes
+and unsorted names**. To correct names:
 
-A report may also say **Not recorded** with two times: the list couldn't be read then. That time isn't counted,
-and nobody is marked as having left because of it.
+- **Same person:** first choose who in **Pick from the class list…** (needs a class list).
+- **Guest** or **Don't count:** press it beside the name.
+- A helper: **Count as participant**, under **Hosts and helpers**, or under **Notes** if they have a note there.
+- Someone counted by mistake: **Don't count**, under **Attended**.
+- A guest who changed their name: under **Guests**, choose in **Same guest as…**, then press **Merge**.
+
+**Undo**, under **Your choices**, takes a choice back. Then press **Rebuild**, so the report matches.
+
+A report may say **Not recorded** with two times: the list couldn't be read then, that time isn't counted, and
+nobody is marked as having left because of it. **Only part of the list could be read** means some names were out
+of reach then: those listed are counted as there, the others stay as they were.
 
 **What it can't do:**
 
@@ -93,7 +106,8 @@ and nobody is marked as having left because of it.
 - Everything stays on this PC, in `%LOCALAPPDATA%\ZoomTrackerData`.
 - The page sends nothing out.
 - Recordings stay until you press **Delete** on a session, or choose **Yes** when you uninstall. **Delete**
-  removes that recording and its report, but keeps the class list.
+  removes that recording and its report. The class list and your choices about names are kept, and copies you
+  downloaded stay in Downloads.
 
 ## Update or uninstall
 
@@ -116,6 +130,8 @@ Press Stop and wait for the report before you do either.
 | The meeting seems to have ended. Press Stop to get your report. | Press **Stop** |
 | Recording has stopped. Press Start recording to carry on. | Press **Start recording** |
 | Names stopped being recorded at 19:40. Press Stop, then Start again. | Do that |
+| The recording was cut off. | Press **Finish the report**. Don't press **Delete** |
+| The report couldn't be built. | Press **Finish the report**. Don't press **Delete** |
 | Zoom Tracker isn't running. Open it from its icon. | Open it from the icon. A recording that was running is still going |
 | Open Zoom Tracker from its icon. | Use the icon, not a bookmark: the page's address changes at each start |
 
@@ -143,8 +159,8 @@ Never commit anything from `data/`, `config.toml` or a class list. They are giti
   session: IST for command-line sessions and plain date folders, the PC's own for sessions started from the page.
 - `--until` earlier than now means tomorrow. Without it the session stops 12 hours after you start it.
 - Each run gets its own folder, `data/raw/<session>/`, where `<session>` is `<date>-<HHMM>-<seminar>`. If a run
-  is cut off, starting the same seminar again within 12 hours continues it. Starting it again within an hour
-  after it ended carries on in the same folder, with one rebuilt report.
+  is cut off, starting the same seminar again continues it if it started less than 12 hours ago. Starting it again within
+  an hour after it ended carries on in the same folder, with one rebuilt report.
 - One session at a time. While a runner is alive, including while it keeps the share link up after stopping, a
   second start is refused: run `stop_session.ps1` first.
 - To stop early, press Ctrl+C or run `powershell -File tools\stop_session.ps1`. Closing the runner's window ends
@@ -228,7 +244,7 @@ An installed copy uses `%LOCALAPPDATA%\ZoomTrackerData` instead of `data/`.
 ### Sharing the live dashboard
 
 Without `--no-share`, `session.py` publishes the dashboard through a free Cloudflare quick tunnel and prints the
-link (also saved in `data/raw/<session>/share_url.txt`).
+link (also in `data/raw/<session>/share_url.txt` until the link closes).
 
 - **Anyone with the link can see participant names.**
 - It needs `cloudflared` on PATH or at `%USERPROFILE%\tools-bin\cloudflared.exe`. Without it there is no link.
@@ -266,8 +282,8 @@ see code changes there.
 
 ### Building the installer
 
-`powershell -File packaging\build.ps1` builds `build\ZoomTrackerSetup.exe` from the last commit (needs Inno
-Setup 6). Pushing a `v*` tag runs the release workflow, which leaves a draft release. See
+`powershell -ExecutionPolicy Bypass -File packaging\build.ps1` builds `build\ZoomTrackerSetup.exe` from the last
+commit (needs Inno Setup 6.3 or newer). Pushing a `v*` tag runs the release workflow, which leaves a draft release. See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Scheduled weekly mode (older)
