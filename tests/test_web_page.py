@@ -143,6 +143,15 @@ def test_stop_is_reachable_while_starting_and_the_chat_warning_stays_beside_stop
     assert 'id="start-stop"' in html[html.index('id="box-start"'):html.index('id="box-recording"')]
 
 
+def test_the_building_box_asks_for_the_meeting_to_stay_open():
+    script, html = read("app.js"), (Path(__file__).resolve().parent.parent / "tools" / "web" / "index.html").read_text(
+        encoding="utf-8")
+    building = html[html.index('id="box-building"'):html.index("Past sessions</h2>")]
+    line = "Keep the meeting and Chat open in Zoom until the report appears under Past sessions."
+    assert f'<p id="building-keep" class="strong" hidden>{line}</p>' in building
+    assert "$('building-keep').hidden = !active.keep_open;" in script
+
+
 def test_the_page_shows_one_problem_and_marks_the_tab():
     script, page = read("app.js"), read("index.html")
     assert "'api/state?seminar=' + encodeURIComponent(seminarName())" in script

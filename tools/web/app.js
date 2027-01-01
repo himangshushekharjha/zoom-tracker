@@ -239,6 +239,7 @@ function render() {
   if (mode === 'recording') renderRecording(active);
   if (mode === 'building') {
     text($('building-seminar'), title(active));
+    $('building-keep').hidden = !active.keep_open;
     forgetAttendance(active.id);  // the report being built has what was chosen so far
   }
   renderNames();

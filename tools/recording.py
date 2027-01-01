@@ -495,8 +495,14 @@ class Recorder:
             last = _tail(folder / "panel.jsonl").newest
             end = last[0] if not running and last else now
         state = "finishing" if building else s.state
+        # the runner is stopping, so the chat's last reading may still be under way: it needs the meeting
+        newest = _tail(folder / "panel.jsonl", run_began).newest
+        keep_open = bool(state == "finishing" and not building and running
+                         and "record_chat" not in (s.gave_up or {})
+                         and not (newest and newest[1].get("zoom") == "ended"))
         if state == "recording" and s.runner_pid is None and running:
             state = "starting"
         return {"id": s.id, "seminar": s.seminar, "state": state,
                 "elapsed_s": max(0, int((end - started).total_seconds())), **_counts(self.root, sid, state),
-                "last_good": watched["last_good"], "alert": alert, "tip": tip, "stops": stops, "until": s.until}
+                "last_good": watched["last_good"], "alert": alert, "tip": tip, "stops": stops, "until": s.until,
+                "keep_open": keep_open}

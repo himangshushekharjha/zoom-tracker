@@ -175,7 +175,8 @@ def test_stop_finishes_and_builds(data, recorders):
     wait_until(lambda: rec.status(s.id, datetime.now(timezone.utc))["last_good"])
     status = rec.status(s.id, datetime.now(timezone.utc))
     assert set(status) == {"id", "seminar", "state", "elapsed_s", "here_now", "joined", "not_joined", "last_good",
-                           "alert", "tip", "stops", "until"}
+                           "alert", "tip", "stops", "until",
+                           "keep_open"}
     assert (status["id"], status["seminar"], status["state"], status["until"]) == (
         s.id, "Demo Seminar", "recording", until)
     assert status["here_now"] is None and status["joined"] is None and status["alert"] is None
@@ -204,6 +205,33 @@ def test_new_recorder_finds_a_running_session(tools, data, recorders):
         rec.start("Other Seminar", None)
     rec.stop(sid)
     wait_until(lambda: state(data, sid) == "done")
+
+
+def test_the_meeting_is_to_be_kept_open_only_while_the_last_chat_can_still_be_read(data, recorders):
+    """The chat's last reading starts after Stop: the page asks for Zoom to stay while the runner finishes."""
+    rec = recorders()
+    now = datetime.now(timezone.utc)
+    s = make_session(data, state="finishing", runner="alive")
+
+    def keep_open():
+        return rec.status(s.id, now)["keep_open"]
+
+    assert keep_open()
+    panel = store.raw_dir(data, s.id) / "panel.jsonl"
+    jl(panel, [read_at(5, now=now) | {"zoom": "minimised"}])
+    assert keep_open()                                     # the meeting goes on
+    with panel.open("a", encoding="utf-8") as f:           # the recorder only ever adds lines
+        f.write(json.dumps(read_at(4, "no_window", now=now) | {"zoom": "ended"}) + "\n")
+    assert not keep_open()
+    panel.unlink()
+    s.gave_up = {"record_chat": now.isoformat()}
+    store.save(data, s)
+    assert not keep_open()                                 # no chat reading is coming
+    s.gave_up, s.state = None, "recording"
+    store.save(data, s)
+    assert not keep_open()
+    rec._building.add(s.id)                                # "Finish the report" reads nothing from Zoom
+    assert not keep_open()
 
 
 def test_killed_runner_is_interrupted_and_can_be_finished(data, recorders):

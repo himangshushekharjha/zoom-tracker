@@ -164,6 +164,7 @@ class Share:
         self.procs = []  # (Popen, log)
         self.url = None
         self.pointer = None
+        self.url_file = None
 
     def start(self, args, day_dir, log_dir, interrupted, timeout=60.0, say=print) -> bool:
         exe = resolve_cloudflared(args.cloudflared)
@@ -201,7 +202,8 @@ class Share:
                     url = find_tunnel_url(f.read().decode("utf-8", "replace"))
                 if url:
                     self.url = url
-                    (day_dir / "share_url.txt").write_text(url + "\n", encoding="utf-8")
+                    self.url_file = day_dir / "share_url.txt"
+                    self.url_file.write_text(url + "\n", encoding="utf-8")
                     say(f"share link: {url}")
                     return True
                 time.sleep(0.5)
@@ -239,6 +241,11 @@ class Share:
                 proc.kill()
             log.close()
         self.procs = []
+        if self.url_file:  # the link leads nowhere now
+            try:
+                self.url_file.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def run_times(since, until, started: str, now: datetime) -> tuple[datetime, datetime]:

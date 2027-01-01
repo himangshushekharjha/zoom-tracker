@@ -1639,7 +1639,7 @@ def final_page(fm, live=False) -> str:
 # Excel runs a cell that starts with one of these, and text that starts a new cell or row part way through: after a
 # line break, or after a semicolon where that is the list separator. "-)" is left alone: it is a smiley.
 _FORMULA = ("=", "+", "-", "@", "＝", "＋", "－", "＠")
-_AFTER_BREAK_RE = re.compile(r"([;\r\n])(?=\s*(?:[=+@＝＋－＠]|-(?!\))))")
+_AFTER_BREAK_RE = re.compile(r"([;\r\n])(?=[^\S\r\n]*(?:[=+@＝＋－＠]|-(?!\))))")
 
 
 def csv_text(x):

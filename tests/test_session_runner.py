@@ -490,6 +490,7 @@ def test_killing_the_runner_ends_every_child(tmp_path):
         (data / "STOP").write_text("stop")
         assert started[1].wait(timeout=60) == 0             # a normal end keeps its exit code
         assert only_session(data).state == "done"
+        assert not (store.raw_dir(data, sid) / "share_url.txt").exists()  # a closed link is not left to be sent
     finally:
         for p in tracked:  # only processes this test started
             try:

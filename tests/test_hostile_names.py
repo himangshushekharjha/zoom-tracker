@@ -145,6 +145,8 @@ def test_a_room_title_cannot_run_in_the_events_csv(tmp_path):
 
 @pytest.mark.parametrize("text,safe", [("hi\n=1+1", "hi\n'=1+1"), ("a\r@b", "a\r'@b"), ("x\n  \uff0b1", "x\n'  \uff0b1"),
                                        ("see you\nbye ;-)", "see you\nbye ;-)"), ("a\n-) b", "a\n-) b"),
-                                       ("\r=1+1", "'\r'=1+1")])
+                                       ("\r=1+1", "'\r'=1+1"),
+                                       ("Agenda:\n\n- one", "Agenda:\n\n'- one"),
+                                       ("a\n \r\n\t=1", "a\n \r\n'\t=1")])
 def test_text_after_a_line_break_is_quoted_too(text, safe):
     assert ld.csv_text(text) == safe
