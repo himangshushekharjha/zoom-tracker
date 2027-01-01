@@ -629,3 +629,12 @@ def test_a_share_process_that_ends_after_the_recording_closes_the_share(tmp_path
     s._hold_share(args, share, tmp_path / "logs", tmp_path / "STOP", interrupted, datetime.now(IST))
     out = capsys.readouterr().out
     assert "the share link is closed" in out and "Ctrl+C: closing share" not in out and not share.procs
+
+
+def test_a_link_left_by_a_killed_runner_goes_even_if_the_new_run_cannot_share(tmp_path, monkeypatch):
+    s = load("session")
+    monkeypatch.setattr(s, "resolve_cloudflared", lambda path: None)
+    (tmp_path / "share_url.txt").write_text("https://made-up-demo.trycloudflare.com\n")
+    share = s.Share()
+    assert not share.start(Namespace(cloudflared=None), tmp_path, tmp_path, threading.Event())
+    assert not (tmp_path / "share_url.txt").exists()
