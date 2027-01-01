@@ -167,8 +167,6 @@ class Share:
         self.url_file = None
 
     def start(self, args, day_dir, log_dir, interrupted, timeout=60.0, say=print) -> bool:
-        self.url_file = day_dir / "share_url.txt"
-        self.close()  # a runner that was killed leaves its link behind
         exe = resolve_cloudflared(args.cloudflared)
         if not exe:
             say("WARNING: cloudflared not found (PATH or %USERPROFILE%\\tools-bin); continuing without a share link")
@@ -204,6 +202,7 @@ class Share:
                     url = find_tunnel_url(f.read().decode("utf-8", "replace"))
                 if url:
                     self.url = url
+                    self.url_file = day_dir / "share_url.txt"
                     self.url_file.write_text(url + "\n", encoding="utf-8")
                     say(f"share link: {url}")
                     return True
@@ -550,6 +549,10 @@ def _run(argv=None) -> int:
 
 def _session(args, data, session, end, stop, log_dir, children, interrupted, share) -> int:
     reason = "until time reached"
+    try:  # a runner that was killed leaves its dead link behind; no live one shares this folder
+        (log_dir.parent / "share_url.txt").unlink(missing_ok=True)
+    except OSError:
+        pass
     if args.share:
         share.start(args, log_dir.parent, log_dir, interrupted)
     print(f"running until {end:%H:%M} {zone_label(end.tzinfo)}; stop with stop_session.ps1 or Ctrl+C")

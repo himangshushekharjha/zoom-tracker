@@ -121,10 +121,9 @@ Press Stop and wait for the report before you do either.
 
 | You see | Do this |
 | --- | --- |
-| In Zoom, click Participants so the list is showing. | Click **Participants** in Zoom |
 | Zoom is minimised. Bring its window back; it can sit behind other windows. | Bring the Zoom window back |
 | Zoom is open, but its text can't be read. Zoom's language must be English. | Set Zoom's language to English |
-| The Participants list is closed. Open it in Zoom. | Open **Participants** again |
+| The Participants list can't be seen. Open it in Zoom and scroll it to the top. | Click **Participants** in Zoom, and scroll the list to the top |
 | Chat is not being recorded. Open Chat in Zoom. | Open **Chat** |
 | Some breakout rooms are closed up. | In the Breakout Rooms window, click the arrow next to each room |
 | The meeting seems to have ended. Press Stop to get your report. | Press **Stop** |

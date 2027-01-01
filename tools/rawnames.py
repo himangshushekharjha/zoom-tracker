@@ -38,10 +38,14 @@ _ANSWER_RE = re.compile(r"(?:,\s*|\s\((?=not joined\)))(?:not joined|accepted|de
 _AV_RE = re.compile(rf",\s*(?:{_TAG}\s*,\s*)?(?:computer audio|telephone|phone|audio|no audio|video (?:on|off))", re.I)
 
 
+_TAGGED_RE = re.compile(rf"\)\s*,?\s*{_TAG}", re.I)  # Zoom marks people "(me)", "(Guest)", never a heading
+
+
 def _heading(item: str):
     """(section, its number) for a section heading, else None; the section is "" for one not known. A person can
     take a heading as their name: their row has the status fields after it, or is a waiting-room row."""
-    if STATUS_RE.search(item) or _ADMIT_RE.search(item):
+    item = _PRESS_TAB_RE.sub("", item)  # a hint, not a person's status
+    if STATUS_RE.search(item) or _ADMIT_RE.search(item) or _TAGGED_RE.search(item):
         return None
     if m := _KNOWN_HEADING_RE.match(item):
         return m.group(1).casefold(), int(m.group(2))

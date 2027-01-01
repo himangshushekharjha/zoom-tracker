@@ -92,7 +92,7 @@ def test_stopped_is_only_for_a_dead_runner(data):
     (bad(5, zoom="minimised"),
      "Not recording: Zoom is minimised. Bring its window back; it can sit behind other windows."),
     (bad(5, zoom="ended"), "The meeting seems to have ended. Press Stop to get your report."),
-    (bad(5), "Not recording: the Participants list is closed. Open it in Zoom."),
+    (bad(5), "Not recording: the Participants list can't be seen. Open it in Zoom and scroll it to the top."),
     (bad(5, "panel_collapsed"),
      "Zoom's list is open but hides people. Clear its search box and open the 'Joined' section."),
     (read(5, rows=0, expected=None, zoom="minimised"),
@@ -218,7 +218,7 @@ def test_one_message_at_a_time_most_serious_first(tmp_path):
     everything = dict(chat={"closed_since": iso, "checked": NOW.isoformat()}, live=900,
                       rooms=[rooms(35, []), rooms(5, [])])
     closed = health(tmp_path, [read(130), *twice(bad(5))], **everything)
-    assert closed["alert"].endswith("Open it in Zoom.") and closed["tip"] is None
+    assert closed["alert"].endswith("scroll it to the top.") and closed["tip"] is None
     recording._tails.clear()
     assert said(health(tmp_path, [read(130)], **everything)) == (None, CLOSED_UP)
     recording._tails.clear()

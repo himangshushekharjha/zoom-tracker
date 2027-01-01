@@ -122,7 +122,7 @@ class List:
                 for r in self.rows[self.top:self.top + self.page]]
 
 
-def window(monkeypatch, lst, header):
+def window(monkeypatch, lst, header, title="Zoom Meeting"):
     class Missing:
         def Exists(self, maxSearchSeconds=0):
             return True
@@ -136,7 +136,7 @@ def window(monkeypatch, lst, header):
     monkeypatch.setattr(rr, "post_wheel", wheel)
     monkeypatch.setattr(rr.time, "sleep", lambda _: None)
     monkeypatch.setattr(rr, "wait_rows_change", lambda lst, before, **k: rr.list_items(lst))
-    return type("Win", (), {"Name": "Zoom Meeting", "ListControl": lambda self, **k: lst,
+    return type("Win", (), {"Name": title, "ListControl": lambda self, **k: lst,
                             "TextControl": lambda self, **k: Missing()})()
 
 
@@ -295,3 +295,64 @@ def test_the_report_has_only_the_people_in_the_meeting(tmp_path):
     assert sorted(p["name"] for p in live["zoom_people"]) == ["Asha Demo", "Hari Host", "Ravi Test"]
     assert live["here_now"] == 3
     assert (raw / "panel.jsonl").read_bytes() == before
+
+
+# ---- a list left scrolled among the invitees ------------------------------------------------------------------
+
+JOINED = {"Hari Host", *(f"Person {i:02}" for i in range(11))}
+
+
+class Known(List):
+    """A list Windows can tell apart from another."""
+
+    def GetRuntimeId(self):
+        return [42, id(self)]
+
+
+def test_a_popped_out_participants_window_is_read_wherever_it_was_left(monkeypatch):
+    lst = List(WITH_INVITEES, 8)
+    lst.top = 45
+    got = rr.read_panel([window(monkeypatch, lst, 12, title="Participants (12)")])
+    assert got["status"] == "ok" and rr._unique(got["items"]) == JOINED and lst.top == 0
+
+
+def test_a_list_read_before_is_known_again_among_the_invitees(monkeypatch):
+    lst = Known(WITH_INVITEES, 8)
+    docked = window(monkeypatch, lst, 12)
+    assert rr.read_panel([docked])["status"] == "ok"
+    lst.top = 45
+    got = rr.read_panel([docked])
+    assert got["status"] == "ok" and rr._unique(got["items"]) == JOINED and lst.top == 0
+
+
+def test_a_header_alone_does_not_make_the_first_list_the_participants(monkeypatch):
+    chat = Known([f"Line {i}" for i in range(30)], 8)  # docked, the first list can be the chat
+    assert rr.read_panel([window(monkeypatch, chat, 12)]) == {"status": "no_list", "items": []}
+    assert chat.wheels == []
+
+
+def test_a_rescued_list_that_will_not_scroll_counts_nobody(monkeypatch):
+    lst = List(WITH_INVITEES, 8)
+    lst.top = 45
+    win = window(monkeypatch, lst, 12, title="Participants (12)")
+    monkeypatch.setattr(rr, "post_wheel", lambda *a: None)
+    assert rr.read_panel([win]) == {"status": "no_list", "items": []}
+
+
+@pytest.mark.parametrize("left_at", [33, 34, 35, 60])
+def test_scrolling_up_does_not_stop_in_the_middle_of_the_meeting(monkeypatch, left_at):
+    lst = List([i + ", No response" if i in INVITEES else i for i in WITH_INVITEES], 8)
+    lst.top = left_at
+    got = rr.read_panel([window(monkeypatch, lst, 12)])
+    assert rr._unique(got["items"]) == JOINED and lst.top == 0
+
+
+@pytest.mark.parametrize("name", ["Joined (4), (me)", "Invited (2), (Guest)", "Not joined (3), (Co-host, me)"])
+def test_a_heading_like_name_with_a_zoom_tag_is_a_person(name):
+    assert rawnames.meeting_rows([name, HOST])[0] == [name, HOST]
+
+
+@pytest.mark.parametrize("text", ["Joined (10), Press Tab for more options",
+                                  "Not joined (4), Expanded, Press Tab for more options."])
+def test_a_heading_with_the_press_tab_hint_is_a_heading(text):
+    assert rawnames.meeting_rows([text])[0] == []

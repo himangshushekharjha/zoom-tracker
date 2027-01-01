@@ -631,10 +631,15 @@ def test_a_share_process_that_ends_after_the_recording_closes_the_share(tmp_path
     assert "the share link is closed" in out and "Ctrl+C: closing share" not in out and not share.procs
 
 
-def test_a_link_left_by_a_killed_runner_goes_even_if_the_new_run_cannot_share(tmp_path, monkeypatch):
-    s = load("session")
-    monkeypatch.setattr(s, "resolve_cloudflared", lambda path: None)
-    (tmp_path / "share_url.txt").write_text("https://made-up-demo.trycloudflare.com\n")
-    share = s.Share()
-    assert not share.start(Namespace(cloudflared=None), tmp_path, tmp_path, threading.Event())
-    assert not (tmp_path / "share_url.txt").exists()
+def test_a_run_that_does_not_share_clears_a_link_left_in_its_folder(runner, tmp_path):
+    (runner.TOOLS / "record_raw.py").write_text(
+        textwrap.dedent(COMMON) + 'Path(arg("--stop-file")).write_text("x")\n', encoding="utf-8")
+    data = tmp_path / "data"
+    assert run(runner, data, "--seminar", "Demo Seminar") == 0
+    s = only_session(data)
+    s.runner_created -= 1000  # that runner was this test process: it now counts as gone
+    store.save(data, s)
+    left = store.raw_dir(data, s.id) / "share_url.txt"
+    left.write_text("https://made-up-demo.trycloudflare.com\n")  # as a killed runner leaves it
+    assert run(runner, data, "--seminar", "Demo Seminar") == 0  # carries the same folder on
+    assert not left.exists()

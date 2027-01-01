@@ -22,7 +22,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 def at_time(m):
     return datetime.fromisoformat(at(m))
-CLOSED = "Not recording: the Participants list is closed. Open it in Zoom."
+CLOSED = "Not recording: the Participants list can't be seen. Open it in Zoom and scroll it to the top."
 
 
 # 1. one failed read is never shown -------------------------------------------------------------------

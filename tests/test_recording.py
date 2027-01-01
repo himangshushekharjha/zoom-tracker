@@ -25,7 +25,7 @@ NOW = datetime(2026, 1, 7, 15, 0, tzinfo=timezone.utc)
 STOPPED = "Recording has stopped. Press Stop, then Start again."
 STILL_TRYING = "Zoom is slow to read. Still trying."
 HIDDEN = "Zoom's list is open but hides people. Clear its search box and open the 'Joined' section."
-CLOSED = "Not recording: the Participants list is closed. Open it in Zoom."
+CLOSED = "Not recording: the Participants list can't be seen. Open it in Zoom and scroll it to the top."
 UNREADABLE = "Not recording: Zoom can't be read. Check that Zoom is open and not minimised."
 ROOMS_TIP = "Breakout rooms seem to be open. In Zoom, open Breakout Rooms and expand every room."
 

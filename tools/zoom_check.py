@@ -15,7 +15,7 @@ MESSAGES = {
     "no_zoom": "Open the Zoom app and join your meeting.",
     "no_meeting": "Zoom is open, but you're not in a meeting yet.",
     "minimised": "Zoom is minimised. Bring its window back; it can sit behind other windows.",
-    "panel_closed": "In Zoom, click Participants so the list is showing.",
+    "panel_closed": "The Participants list can't be seen. Open it in Zoom and scroll it to the top.",
     "language": "Zoom is open, but its text can't be read. Zoom's language must be English.",
     "ready": "Zoom is ready.",
 }

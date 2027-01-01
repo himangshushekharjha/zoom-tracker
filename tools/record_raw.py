@@ -61,6 +61,16 @@ def list_items(lst):
     return [c.Name or "" for c in lst.GetChildren() if c.ControlTypeName == "ListItemControl"]
 
 
+_known_lists: set = set()  # lists this run has read as the Participants list
+
+
+def _list_id(lst):
+    try:
+        return tuple(lst.GetRuntimeId())
+    except Exception:
+        return None
+
+
 def read_panel(windows, scroll: bool = True) -> dict:
     """The Participants list. scroll=False reads only the rows Zoom exposes and leaves the list where it is."""
     for win in windows:
@@ -70,8 +80,13 @@ def read_panel(windows, scroll: bool = True) -> dict:
         if not lst.Exists(maxSearchSeconds=0):
             continue
         items = list_items(lst)
+        list_id, unsure = _list_id(lst), False
         if items and not any("audio" in i.lower() or "video" in i.lower() or not in_meeting(i) for i in items):
-            continue  # some other list
+            # Some other list, unless it is the Participants list left scrolled among bare invitee names: its own
+            # window says so, or it was read before. A header alone doesn't: docked, the first list can be Chat
+            unsure = re.match(r"\s*Participants\s*\(\d+\)", win.Name or "") or list_id in _known_lists
+            if not unsure:
+                continue
         header = win.TextControl(searchDepth=20, RegexName=HEADER_RE)
         header_text = header.Name if header.Exists(maxSearchSeconds=0) else ""
         # Docked panel: count is in a "Participants (N)" text; popped out: in the window title.
@@ -93,6 +108,11 @@ def read_panel(windows, scroll: bool = True) -> dict:
                 if not expected or found >= expected - 3 or (expected >= 10 and found <= 3):
                     break
             items = best
+        if any(map(has_av, items)):
+            if list_id:
+                _known_lists.add(list_id)
+        elif unsure and scroll:
+            continue  # it could not be scrolled up to the meeting: those names must not count as people
         _, joined, collapsed = meeting_rows(items)
         expected = total if joined is None else joined
         state = classify_panel(expected, len(meeting_rows(items)[0]), len({_person(i) for i in items}))
@@ -165,14 +185,19 @@ def wheel_collect(win, lst, first_page, expected):
     step = max(1, len(first_page) // 2)
 
     def to_top():
-        prev = None
+        def deeper(page):  # only waiting people or invitees in sight, their heading out of it
+            return any(map(waiting, page)) or not any(map(has_av, page))
+
+        prev, deep = None, deeper(list_items(lst))
         for _ in range(20):
             post_wheel(win, lst, -(expected + 20))
             time.sleep(0.6)
             page = list_items(lst)
-            # still among waiting people or invitees, their heading out of sight: a long section, go further
-            deeper = any(map(waiting, page)) or not any(map(has_av, page))
-            if page == prev or not deeper or any(i.startswith("Waiting room (") for i in page):
+            if page == prev or any(i.startswith("Waiting room (") for i in page):
+                break
+            # once deep in such a section, audio or video in sight may be the middle of the meeting: on to the top
+            deep = deep or deeper(page)
+            if not deep:
                 break
             prev = page
 
