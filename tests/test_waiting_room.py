@@ -200,3 +200,98 @@ def test_a_heading_like_name_does_not_mark_the_read_collapsed(monkeypatch):
     got = rr.read_panel([window(monkeypatch, List(["Joined (22), Expanded"] + names, 5), 22)])
     assert got["status"] == "ok" and not got["partial"] and got["expected"] == 22
     assert rawnames.good_read(got)
+
+
+# ---- section headings of other shapes, and invitees who haven't joined -------------------------------------
+# The text of a not-joined row hasn't been seen on a real PC: these are the likely shapes.
+
+HEADINGS = ["Joined (10)", "Waiting room (3)", "Not joined (4), Expanded", "Not Joined (4)", "Invited (2), Collapsed",
+            "In this meeting (5), Expanded", "In the meeting (5)", "Panelists (2), Expanded", "Observers (1), Collapsed"]
+
+
+@pytest.mark.parametrize("text", HEADINGS)
+def test_a_heading_of_any_of_these_shapes_is_not_a_person(text):
+    assert rawnames.meeting_rows([text, HOST])[0] == [HOST]
+
+
+def test_a_bare_name_with_a_number_stays_a_person():
+    assert rawnames.meeting_rows(["Asha Demo (2)", HOST])[0] == ["Asha Demo (2)", HOST]
+
+
+@pytest.mark.parametrize("name", ["Not joined (4), Expanded", "Invited (2)", "In this meeting (1), Collapsed"])
+def test_a_person_named_like_a_new_heading_hides_nobody(name):
+    rows, joined, collapsed = rawnames.meeting_rows(["Joined (3)", row(name), HOST, row("Ann")])
+    assert rows == [row(name), HOST, row("Ann")] and joined == 3 and not collapsed
+
+
+@pytest.mark.parametrize("heading", ["Not joined (3), Expanded", "Invited (3)"])
+def test_rows_under_not_joined_are_not_in_the_meeting_up_to_the_next_heading(heading):
+    items = [heading, "Asha Demo", "Ravi Test, Press Tab for more options", row("Really Here"), "Dev Demo",
+             "Observers (1), Expanded", "Meera Demo"]
+    assert rawnames.meeting_rows(items)[0] == [row("Really Here"), "Meera Demo"]
+
+
+@pytest.mark.parametrize("end", ["Not joined", "Accepted", "Declined", "Maybe", "No response",
+                                 "Maybe, Press Tab for more options."])
+def test_a_row_ending_in_an_invitation_answer_is_not_in_the_meeting(end):
+    assert rawnames.meeting_rows([f"Asha Demo, {end}", HOST])[0] == [HOST]
+    assert rawnames.meeting_rows([row(f"Asha, {end}")])[0] == [row(f"Asha, {end}")]  # a name, with audio and video
+
+
+@pytest.mark.parametrize("word", ["In this meeting", "In the meeting"])
+def test_in_this_meeting_counts_as_joined_and_not_joined_never_does(word):
+    rows, joined, collapsed = rawnames.meeting_rows([f"{word} (2), Expanded", HOST, row("Ann"), "Not joined (40)"])
+    assert rows == [HOST, row("Ann")] and joined == 2 and not collapsed
+    assert rawnames.meeting_rows([f"{word} (2), Collapsed", "Not joined (1), Expanded", "Ben Demo"])[1:] == (2, True)
+    read = {"status": "ok", "expected": 42, "partial": True,
+            "items": [f"{word} (2)", HOST, row("Ann"), "Not joined (40)"] + [f"Guest {i:02}" for i in range(40)]}
+    assert rawnames.good_read(read) and not rawnames.short_read(rawnames.meeting_only(read))
+    assert rawnames.meeting_only(read)["expected"] == 2
+
+
+INVITEES = [f"Invitee {i:02}" for i in range(60)]
+WITH_INVITEES = (["Joined (12), Expanded", HOST] + [row(f"Person {i:02}") for i in range(11)]
+                 + ["Not joined (60), Expanded"] + INVITEES)
+
+
+@pytest.mark.parametrize("left_at,answer", [(0, ""), (0, ", No response"), (65, ", No response")])
+def test_a_scrolled_read_keeps_invitees_out_when_their_heading_is_off_screen(monkeypatch, left_at, answer):
+    # the user can leave the list scrolled down among the invitees
+    lst = List([i + answer if i in INVITEES else i for i in WITH_INVITEES], 5)
+    lst.top = left_at
+    got = rr.read_panel([window(monkeypatch, lst, 12)])
+    assert got["status"] == "ok" and not got["partial"] and got["expected"] == 12
+    assert rr._unique(got["items"]) == {"Hari Host", *(f"Person {i:02}" for i in range(11))}
+
+
+def test_a_screen_of_bare_invitee_names_is_not_taken_for_the_meeting(monkeypatch):
+    lst = List(WITH_INVITEES, 5)
+    lst.top = 40
+    got = rr.read_panel([window(monkeypatch, lst, 12)])
+    assert got == {"status": "no_list", "items": []}  # no audio or video anywhere: not read at all
+
+
+def test_an_invitee_and_a_joined_person_of_one_name_are_not_one_row(monkeypatch):
+    items = ["Not joined (1), Expanded", "Ann", "Joined (6), Expanded", HOST] + [row(n) for n in
+             ("Ann", "Ben", "Cara", "Dev", "Eli")]
+    got = rr.read_panel([window(monkeypatch, List(items, 4), 6)])
+    assert rr._unique(got["items"]) == {"Hari Host", "Ann", "Ben", "Cara", "Dev", "Eli"} and not got["partial"]
+
+
+def test_the_report_has_only_the_people_in_the_meeting(tmp_path):
+    raw = tmp_path / "raw" / "2026-11-04"
+    raw.mkdir(parents=True)
+    items = (["Waiting room (1)", admit("Wait Demo"), "Joined (3)", HOST, row("Asha Demo"), "", row("Ravi Test"),
+              "Panelists (0), Expanded", "Not joined (2), Expanded", "Absent Demo", "Busy Demo, No response",
+              "Invited (1)", "Other Demo, Accepted", "In this meeting (3), Expanded"])
+    t0 = datetime(2026, 11, 4, 14, 15, tzinfo=timezone.utc)
+    (raw / "panel.jsonl").write_text("".join(json.dumps(
+        {"ts": (t0 + timedelta(seconds=30 * i)).isoformat(), "status": "ok", "items": items, "expected": 7})
+        + "\n" for i in range(4)), encoding="utf-8")
+    before = (raw / "panel.jsonl").read_bytes()
+    assert ld.main(["--raw", str(tmp_path / "raw"), "--date", "2026-11-04", "--since", "19:40", "--seminar",
+                    "Demo Seminar", "--stop-file", str(tmp_path / "STOP"), "--final", "--no-email"]) == 0
+    live = json.loads((tmp_path / "reports" / "2026-11-04" / "live.json").read_text(encoding="utf-8"))
+    assert sorted(p["name"] for p in live["zoom_people"]) == ["Asha Demo", "Hari Host", "Ravi Test"]
+    assert live["here_now"] == 3
+    assert (raw / "panel.jsonl").read_bytes() == before

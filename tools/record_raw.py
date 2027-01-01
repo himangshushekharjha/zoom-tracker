@@ -27,7 +27,7 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rawnames import far_fewer, in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
+from rawnames import far_fewer, has_av, in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
 from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
@@ -80,7 +80,8 @@ def read_panel(windows, scroll: bool = True) -> dict:
         joined = meeting_rows(items)[1]
         expected = total if joined is None else joined  # "Participants (N)" may count the waiting room too
         scrolled, attempts = False, 1
-        if scroll and expected and len(set(meeting_rows(items)[0])) < expected:
+        # a screen with no audio or video at all may be invitees, their heading scrolled out of sight
+        if scroll and expected and (len(set(meeting_rows(items)[0])) < expected or not any(map(has_av, items))):
             best = None
             for attempts in range(1, MAX_ATTEMPTS + 1):
                 got, scrolled = wheel_collect(win, lst, items, expected)
@@ -126,12 +127,12 @@ def _person(item: str) -> str:
 
 def _unique(items) -> set:
     """The people in the meeting among these rows."""
-    return {_person(i) for i in items if in_meeting(i)}
+    return {_person(i) for i in meeting_rows(items)[0]}
 
 
 def _row_key(item: str):
-    """For keeping each row once: someone waiting and someone in the meeting are never the same row."""
-    return in_meeting(item), _person(item)
+    """For keeping each row once: someone waiting or invited and someone in the meeting are never the same row."""
+    return in_meeting(item), has_av(item), _person(item)
 
 
 MAX_ATTEMPTS = 3  # first pass + 2 immediate retries
@@ -169,8 +170,9 @@ def wheel_collect(win, lst, first_page, expected):
             post_wheel(win, lst, -(expected + 20))
             time.sleep(0.6)
             page = list_items(lst)
-            # still among waiting people, their heading out of sight: a long waiting room, go further
-            if page == prev or not any(map(waiting, page)) or any(i.startswith("Waiting room (") for i in page):
+            # still among waiting people or invitees, their heading out of sight: a long section, go further
+            deeper = any(map(waiting, page)) or not any(map(has_av, page))
+            if page == prev or not deeper or any(i.startswith("Waiting room (") for i in page):
                 break
             prev = page
 
@@ -189,7 +191,7 @@ def wheel_collect(win, lst, first_page, expected):
                     kept[key] += 1
             joined = meeting_rows(page)[1]
             expected = expected if joined is None else joined
-            if page == prev or sum(n for (inside, _), n in kept.items() if inside) >= expected:
+            if page == prev or len(meeting_rows(out)[0]) >= expected:
                 break
             # adapt the step: keep some overlap between pages so nobody is skipped
             if page and not fresh and prev is not None:

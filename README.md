@@ -167,8 +167,8 @@ Never commit anything from `data/`, `config.toml` or a class list. They are giti
   the recording and the share link at once, with no final report.
 - Only programs named `Zoom` are read. A meeting inside Citrix or another remote desktop is ignored.
 
-People in Zoom's waiting room don't count until they are let in. Whoever Zoom marks as host or co-host counts
-as a host, unless the class list gives them another role or their Zoom-name symbol already shows one.
+People in Zoom's waiting room, and invitees listed as not joined, don't count. Whoever Zoom marks as host or
+co-host counts as a host, unless the class list gives them another role or their Zoom-name symbol already shows one.
 
 ### Class list file
 

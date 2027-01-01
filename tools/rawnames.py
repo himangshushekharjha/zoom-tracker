@@ -23,22 +23,44 @@ def person(text: str) -> str:
     return ROLE_RE.sub("", name).strip()
 
 
-# With a waiting room the list also holds two section headings and the people not yet let in.
-_HEADING_RE = re.compile(r"^(Waiting room|Joined) \((\d+)\), (Expanded|Collapsed)(?:,.*)?$")
+# Besides people the list can hold section headings, people not yet let in, and invitees who haven't joined
+# ("Show Not Joined Participants"). The text of a not-joined row hasn't been seen on a real PC: the words below
+# are the likely ones.
+_KNOWN_HEADING_RE = re.compile(
+    r"^(Waiting room|Joined|In this meeting|In the meeting|Not joined|Invited) \((\d+)\)(?:\s*,.*)?$", re.I)
+_OTHER_HEADING_RE = re.compile(r"^[^,]+ \((\d+)\), (?:Expanded|Collapsed)(?:,.*)?$", re.I)
+_JOINED = ("joined", "in this meeting", "in the meeting")
+_ABSENT = ("not joined", "invited")
 _ADMIT_RE = re.compile(r",\s*Press Space to admit\.?\s*$", re.I)
+_ANSWER_RE = re.compile(r"(?:,\s*|\s\((?=not joined\)))(?:not joined|accepted|declined|maybe|no response)\)?"
+                        r"(?:\s*,\s*press tab[^,]*)?\.?\s*$", re.I)
+# the fields only somebody in the meeting has
+_AV_RE = re.compile(rf",\s*(?:{_TAG}\s*,\s*)?(?:computer audio|telephone|phone|audio|no audio|video (?:on|off))", re.I)
 
 
 def _heading(item: str):
-    """The match of a section heading, or None. A person can take a heading as their name: their row has the status
-    fields after it, or is a waiting-room row."""
+    """(section, its number) for a section heading, else None; the section is "" for one not known. A person can
+    take a heading as their name: their row has the status fields after it, or is a waiting-room row."""
     if STATUS_RE.search(item) or _ADMIT_RE.search(item):
         return None
-    return _HEADING_RE.match(item)
+    if m := _KNOWN_HEADING_RE.match(item):
+        return m.group(1).casefold(), int(m.group(2))
+    if m := _OTHER_HEADING_RE.match(item):
+        return "", int(m.group(1))
+    return None
+
+
+def has_av(item: str) -> bool:
+    """Does the row show audio or video, as the row of somebody in the meeting does?"""
+    return bool(_AV_RE.search(item))
 
 
 def in_meeting(item: str) -> bool:
-    """False for a section heading, for somebody still in the waiting room and for a row without a name."""
-    return not (_heading(item) or _ADMIT_RE.search(item)) and bool(person(item))
+    """False for a row that by itself isn't somebody in the meeting: a section heading, somebody in the waiting
+    room, an invitee's answer, or no name. Which section a row is under is for meeting_rows()."""
+    if _heading(item) or _ADMIT_RE.search(item) or (_ANSWER_RE.search(item) and not has_av(item)):
+        return False
+    return bool(person(item))
 
 
 def waiting(item: str) -> bool:
@@ -47,13 +69,18 @@ def waiting(item: str) -> bool:
 
 
 def meeting_rows(items):
-    """(rows of people in the meeting, the number in the "Joined (N)" heading or None, is that section closed)."""
-    joined, collapsed = None, False
+    """(rows of people in the meeting, the number in the "Joined (N)" heading or None, is that section closed).
+    `items` are in the list's order: what is under "Not joined" is not in the meeting."""
+    rows, joined, collapsed, absent = [], None, False, False
     for item in items:
-        m = _heading(item)
-        if m and m.group(1) == "Joined":
-            joined, collapsed = int(m.group(2)), m.group(3) == "Collapsed"
-    return [i for i in items if in_meeting(i)], joined, collapsed
+        if heading := _heading(item):
+            section, number = heading
+            absent = section in _ABSENT
+            if section in _JOINED:
+                joined, collapsed = number, bool(re.search(r",\s*Collapsed\b", item, re.I))
+        elif in_meeting(item) and (not absent or has_av(item)):
+            rows.append(item)
+    return rows, joined, collapsed
 
 
 def far_fewer(rows: int, expected: int) -> bool:
