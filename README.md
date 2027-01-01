@@ -54,8 +54,8 @@ While it records, keep the PC plugged in, unlocked, with the lid open; Zoom Trac
 You can close the page: recording carries on. Look at it now and then: it says what is wrong, and its browser tab
 shows **NOT RECORDING** or **CHECK ZOOM**. There is no sound or pop-up.
 
-Starting the same seminar name again within an hour of stopping carries on the same recording. One that was cut
-off carries on if it started less than 12 hours ago.
+With the report ready, the same seminar name carries that recording on for an hour after Stop. A recording cut
+off before Stop carries on if it started less than 12 hours ago.
 
 ## What the numbers and Notes mean
 
@@ -159,8 +159,8 @@ Never commit anything from `data/`, `config.toml` or a class list. They are giti
   session: IST for command-line sessions and plain date folders, the PC's own for sessions started from the page.
 - `--until` earlier than now means tomorrow. Without it the session stops 12 hours after you start it.
 - Each run gets its own folder, `data/raw/<session>/`, where `<session>` is `<date>-<HHMM>-<seminar>`. If a run
-  is cut off, starting the same seminar again continues it if it started less than 12 hours ago. Starting it again within
-  an hour after it ended carries on in the same folder, with one rebuilt report.
+  is cut off while recording, starting the same seminar again continues it if it started less than 12 hours ago. Starting it again
+  within an hour after it ended carries on in the same folder, with one rebuilt report.
 - One session at a time. While a runner is alive, including while it keeps the share link up after stopping, a
   second start is refused: run `stop_session.ps1` first.
 - To stop early, press Ctrl+C or run `powershell -File tools\stop_session.ps1`. Closing the runner's window ends

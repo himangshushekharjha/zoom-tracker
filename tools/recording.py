@@ -110,14 +110,18 @@ def _tail(path: Path, since: datetime | None = None) -> _Tail:
         return tail
 
 
+def _this_run(gave_up: dict | None, started: datetime) -> dict:
+    """The parts that gave up since `started`: what an earlier run of a session lost says nothing about now."""
+    return {part: at for part, at in (gave_up or {}).items() if datetime.fromisoformat(at) >= started}
+
+
 def health(session_dir: Path, started: datetime, now: datetime, tz=timezone.utc, gave_up=None) -> dict:
     """{"last_good", "alert", "tip"} from the recorder's files: at most one message, the most serious. An alert
     means names are not being recorded. Whether the runner lives is the caller's check. started = when this run
     of the recording began; gave_up = {part: when} from session.json."""
     panel = _tail(session_dir / "panel.jsonl", started)
     good = _tail(session_dir / "panel.jsonl").last_good
-    # what an earlier run of this session lost says nothing about now
-    gave_up = {part: at for part, at in (gave_up or {}).items() if datetime.fromisoformat(at) >= started}
+    gave_up = _this_run(gave_up, started)
     alert = tip = None
     if "record_raw" in gave_up:  # its last reading says nothing about now
         alert = LIST_GAVE_UP.format(_hhmm(gave_up["record_raw"], tz))
@@ -498,7 +502,7 @@ class Recorder:
         # the runner is stopping, so the chat's last reading may still be under way: it needs the meeting
         newest = _tail(folder / "panel.jsonl", run_began).newest
         keep_open = bool(state == "finishing" and not building and running
-                         and "record_chat" not in (s.gave_up or {})
+                         and "record_chat" not in _this_run(s.gave_up, run_began)
                          and not (newest and newest[1].get("zoom") == "ended"))
         if state == "recording" and s.runner_pid is None and running:
             state = "starting"

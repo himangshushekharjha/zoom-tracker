@@ -227,6 +227,13 @@ def test_the_meeting_is_to_be_kept_open_only_while_the_last_chat_can_still_be_re
     s.gave_up = {"record_chat": now.isoformat()}
     store.save(data, s)
     assert not keep_open()                                 # no chat reading is coming
+    s.launched = (now - timedelta(minutes=5)).isoformat()  # carried on since: this run has its own chat recorder
+    s.gave_up = {"record_chat": (now - timedelta(minutes=30)).isoformat()}
+    store.save(data, s)
+    assert keep_open()
+    s.gave_up = {"record_chat": (now - timedelta(minutes=1)).isoformat()}
+    store.save(data, s)
+    assert not keep_open()
     s.gave_up, s.state = None, "recording"
     store.save(data, s)
     assert not keep_open()
