@@ -27,6 +27,7 @@ import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import session_store as store  # noqa: E402
+from rawnames import CHAT_LIST_RE  # noqa: E402
 from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
@@ -46,7 +47,7 @@ def chat_list():
     for w in auto.GetRootControl().GetChildren():
         if w.ProcessId not in pids:
             continue
-        lst = w.ListControl(searchDepth=45, RegexName=r"^Chat messages history")
+        lst = w.ListControl(searchDepth=45, RegexName=CHAT_LIST_RE)
         if lst.Exists(maxSearchSeconds=0):
             return w, lst
     return None, None

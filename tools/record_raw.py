@@ -27,7 +27,7 @@ import psutil
 import uiautomation as auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rawnames import far_fewer, has_av, in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
+from rawnames import CHAT_LIST_RE, far_fewer, has_av, in_meeting, meeting_rows, parse_rooms, person, waiting  # noqa: E402
 from timeutil import recorder_until  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
@@ -71,13 +71,25 @@ def _list_id(lst):
         return None
 
 
+def _first_list(win):
+    """The window's first list that isn't Chat, or None. A chat row can read like a person's ("..., audio is
+    breaking, ..."), so the chat is told by its name: it is never read, remembered or scrolled as Participants."""
+    for index in range(1, 6):
+        lst = win.ListControl(searchDepth=20, **({"foundIndex": index} if index > 1 else {}))
+        if not lst.Exists(maxSearchSeconds=0):
+            return None
+        if not re.match(CHAT_LIST_RE, getattr(lst, "Name", None) or ""):
+            return lst
+    return None
+
+
 def read_panel(windows, scroll: bool = True) -> dict:
     """The Participants list. scroll=False reads only the rows Zoom exposes and leaves the list where it is."""
     for win in windows:
         if "breakout" in (win.Name or "").lower():
             continue
-        lst = win.ListControl(searchDepth=20)
-        if not lst.Exists(maxSearchSeconds=0):
+        lst = _first_list(win)
+        if not lst:
             continue
         items = list_items(lst)
         list_id, unsure = _list_id(lst), False

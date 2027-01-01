@@ -356,3 +356,81 @@ def test_a_heading_like_name_with_a_zoom_tag_is_a_person(name):
                                   "Not joined (4), Expanded, Press Tab for more options."])
 def test_a_heading_with_the_press_tab_hint_is_a_heading(text):
     assert rawnames.meeting_rows([text])[0] == []
+
+
+# ---- Chat is never the Participants list ---------------------------------------------------------------------
+
+def message(text):
+    return f"Asha Demo, , {text}, 19:41, "
+
+
+class Chat(Known):
+    Name = "Chat messages history, use arrow keys to read"
+
+
+def chat(*texts):
+    return Chat([message(t) for t in texts] + [message(f"line {i:02}") for i in range(30)], 8)
+
+
+def windows(monkeypatch, *each):
+    """One Zoom window per (title, lists), the lists in the order a search finds them."""
+    window(monkeypatch, List([], 1), 12)  # stands in the wheel
+
+    class Found:
+        def __init__(self, found):
+            self.found = found
+
+        def Exists(self, maxSearchSeconds=0):
+            return self.found
+
+        Name = "Participants (12)"
+
+    def make(title, lists):
+        def find(self, foundIndex=1, searchDepth=0):
+            return lists[foundIndex - 1] if foundIndex <= len(lists) else Found(False)
+
+        return type("Win", (), {"Name": title, "ListControl": find,
+                                "TextControl": lambda self, **k: Found(True)})()
+
+    return [make(title, lists) for title, lists in each]
+
+
+TEXTS = ("audio is breaking", "the video froze")
+
+
+@pytest.mark.parametrize("layout", ["docked", "popped out"])
+def test_the_participants_are_found_past_a_chat(monkeypatch, layout):
+    talk, people = chat(*TEXTS), List(WITH_INVITEES, 8)
+    each = ([("Zoom Meeting", [talk, people])] if layout == "docked"
+            else [("Meeting chat", [talk]), ("Participants (12)", [people])])
+    got = rr.read_panel(windows(monkeypatch, *each))
+    assert got["status"] == "ok" and rr._unique(got["items"]) == JOINED and talk.wheels == []
+
+
+@pytest.mark.parametrize("texts", [TEXTS, ()])
+@pytest.mark.parametrize("scroll", [True, False])  # False: the readiness check, which must not say "ready"
+def test_a_chat_alone_is_no_list_and_is_never_scrolled(monkeypatch, texts, scroll):
+    talk = chat(*texts)
+    rr._known_lists.add(tuple(talk.GetRuntimeId()))  # as an earlier read under the old rule left it
+    try:
+        got = rr.read_panel(windows(monkeypatch, ("Participants (12)", [talk])), scroll=scroll)
+    finally:
+        rr._known_lists.discard(tuple(talk.GetRuntimeId()))
+    assert got == {"status": "no_list", "items": []} and talk.wheels == []
+
+
+def test_a_chat_is_not_remembered(monkeypatch):
+    talk = chat(*TEXTS)
+    rr.read_panel(windows(monkeypatch, ("Zoom Meeting", [talk])))
+    assert tuple(talk.GetRuntimeId()) not in rr._known_lists
+
+
+def test_chat_messages_are_not_video_tiles(monkeypatch):
+    def control(kind, name):
+        return type("C", (), {"ControlTypeName": kind, "Name": name})(), 1
+
+    tile = "Asha Demo, Computer audio unmuted,Video on"
+    found = [control("ListControl", Chat.Name), control("ListItemControl", message("audio and video are fine")),
+             control("PaneControl", tile)]
+    monkeypatch.setattr(rr.auto, "WalkControl", lambda win, maxDepth=6: found)
+    assert rr.read_tiles([type("Win", (), {"Name": "Meeting chat"})()])["tiles"] == [tile]

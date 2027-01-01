@@ -4,6 +4,9 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
+CHAT_LIST_RE = r"^Chat messages history"  # the chat's list, by its accessible name
+
+
 # Zoom's own markers after a name, one bracket each or combined: "(Host)", "(Co-host, me)"
 _TAG = r"\((?:host|co-host|me|guest)(?:,\s*(?:host|co-host|me|guest))*\)"
 ROLE_RE = re.compile(rf"\s*,?\s*{_TAG}\s*$", re.I)
